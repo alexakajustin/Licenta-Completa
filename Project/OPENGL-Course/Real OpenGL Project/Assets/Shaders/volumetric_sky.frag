@@ -2,43 +2,44 @@
 
 /**
  * @file volumetric_sky.frag
- * @brief Sky gradient + sun + ray-marched volumetric cumulus layer.
+ * @brief Sky, high ice clouds and the ray-marched volumetric clouds.
  *
- * Clouds live in a shell 1.2-3.4 km above a spherical ground (so the layer bends down to the
- * horizon). Per pixel the view ray is marched through the shell:
- *  - density = tileable Perlin-Worley base shape (3D texture) shaped by coverage and a cumulus
- *    height profile, edges eroded by a Worley detail volume (Schneider, "The Real-time Volumetric
- *    Cloudscapes of Horizon Zero Dawn", 2015),
- *  - adaptive march: long steps through empty sky with the cheap shape only; at the first hit the
- *    march backs up and continues with short steps (they grow with distance), and goes back to
- *    long steps after a run of empty samples. A step is always much shorter than the distance
- *    light needs to fade inside a cloud, so the surface of a cloud is resolved instead of being
- *    sliced into the step positions (which, being the same for every pixel of a screen row, made
- *    horizontal lines across distant clouds),
+ * The volumetric clouds live in a shell 1.2-4 km above a spherical ground (so the layer bends down
+ * to the horizon); cloud_common.glsl says how dense they are. Per pixel the view ray is marched:
+ *  - through empty sky by leaps: the clouds' smooth hull knows how far away it is,
+ *  - inside, by steps much shorter than the distance light needs to fade, so a cloud's surface is
+ *    resolved instead of sliced into the step positions; they grow with the distance,
  *  - every lookup picks its mip from the pixel's footprint there, stretched along grazing rays
- *    (textureLod: implicit derivatives are undefined inside the march's divergent loop),
- *  - sun light = short jittered march toward the sun (self-shadowing, Beer) x "powder" darkening
- *    of thin edges x two-lobe Henyey-Greenstein phase with multiple-scattering octaves,
- *  - sky light = ambient from the sky colours, stronger at the top of the cloud,
- *  - energy-conserving integration (Hillaire, "Physically Based Sky, Atmosphere and Cloud
- *    Rendering in Frostbite", 2016),
- *  - aerial perspective from the transmittance-weighted cloud distance.
+ *    (textureLod: implicit derivatives are undefined inside the march's divergent loop).
+ * Light, as radiance per unit sun illuminance:
+ *  - the sun once scattered: a march toward the sun (Beer) and a two-lobed phase, the bright rim of
+ *    a cloud in front of the sun,
+ *  - the sun scattered many times: octaves, each reaching deeper and flatter (Wrenninge 2013; as in
+ *    Hillaire's "Physically Based Sky, Atmosphere and Cloud Rendering in Frostbite", 2016). It
+ *    makes a sunlit side white; the skin, too thin to scatter back much, stays darker ("powder"),
+ *  - the sky from above and the sunlit ground from below, each kept out by the cloud's own depth
+ *    (Schneider, "Nubis, Evolved", 2022): grey bases, dark creases between billows,
+ *  - energy-conserving integration (Hillaire 2016),
+ *  - the air between the camera and the clouds.
  * With the physical atmosphere (atmosphere_common.glsl, Rendering/Atmosphere.h) the sky's colour
  * comes from its sky-view LUT, the sun lights each cloud sample through the air above that very
  * point (still lit, pink, while the ground is already in the planet's shadow), the clouds' sky
  * light is the sky's own, and the air between the camera and the clouds is marched for real.
- * The march start is jittered per pixel and per frame; sky_temporal.frag accumulates the frames.
- * Output alpha = cloud transmittance (used to mask the god rays).
+ * The march is jittered per pixel and per frame; sky_temporal.frag accumulates the frames.
+ * Output alpha = what gets through the clouds (masks the god rays, the sun's disc and the stars,
+ * which sky_composite.frag draws at full resolution).
  */
 
-out vec4 FragColor;
+layout(location = 0) out vec4 FragColor;
+layout(location = 1) out float CloudDistance; ///< For sky_temporal.frag: where this pixel's cloud is, 0 = clear sky
 
 in vec2 TexCoord;
 in vec3 WorldDir; ///< Ray direction mapping into 3D space.
 
 uniform int cloudsEnabled;     ///< Set to 1 if clouds are drawn.
+uniform float footprintScale;  ///< Below 1: many frames, each through other points, make one finer image (SkyPass)
 uniform int jitterFrame;       ///< Frame counter for the temporal jitter (constant = static pattern).
-#include "cloud_common.glsl"   // Density of the cloud layer (shared with the cloud shadow map)
+#include "cloud_common.glsl"   // Density of the clouds (shared with the cloud shadow map)
 #include "atmosphere_common.glsl"
 uniform int physicalAtmosphere; ///< 1: the sky and the light on the clouds from the atmosphere LUTs
 uniform vec3 cameraWorldPos;    ///< The real camera (invView may be a cubemap face at the origin)
@@ -55,14 +56,12 @@ uniform vec3 zenithNight;
 uniform vec3 horizonNight;
 
 const float PI = 3.14159265;
-const float MAX_MARCH = 40000.0;    // Along the ray through the shell (grazing rays cross far more)
-const int   MAX_ITERATIONS = 170;
-const int   LIGHT_STEPS = 5;
-const float DETAIL_FADE = 25000.0;  // Beyond this the erosion detail is sub-pixel: skipped
+const float MAX_MARCH = 45000.0;    // Along the ray through the shell (grazing rays cross far more)
+const int   MAX_ITERATIONS = 150;
+const int   LIGHT_STEPS = 6;
+const float DETAIL_FADE = 26000.0;  // Beyond this the fine detail is sub-pixel: skipped
+const float CIRRUS_ALTITUDE = 8500.0;
 
-// ----------------------------------------------------------------------------------------
-// Cloud density
-// ----------------------------------------------------------------------------------------
 vec3 gCamPos;
 float gPixelAngle; // Radians covered by one pixel (sets the mip of every lookup)
 
@@ -72,39 +71,26 @@ float gPixelAngle; // Radians covered by one pixel (sets the mip of every lookup
 float Footprint(vec3 p, vec3 dir, float dist)
 {
     float grazing = abs(dot(dir, normalize(p - vec3(0.0, -EARTH_RADIUS, 0.0))));
-    return dist * gPixelAngle * min(1.0 / max(grazing, 1e-3), 3.0);
+    return dist * gPixelAngle * min(1.0 / max(grazing, 1e-3), 1.6);
 }
 
-// Mip level whose texels match a footprint
-float Lod(float footprint, float texelSize)
+// Density of a view sample: the billows, then the fine detail where it can matter (near the skin)
+float CloudDensity(vec3 q, CloudHullSample h, float dist, float footprint, out float inside)
 {
-    return clamp(log2(max(footprint, 1e-3) / texelSize), 0.0, 6.0);
-}
-
-// Full density: shape + erosion of the edges by the detail volume (wispy at the bottom,
-// cauliflower billows higher up). The erosion fades out with distance (sub-pixel there).
-float CloudDensity(vec3 p, float h, float dist, float footprint)
-{
-    float d = CloudShape(p, h, Lod(footprint, SHAPE_TEXEL));
-    if (d <= 0.0) return 0.0;
-
-    float detailWeight = 1.0 - smoothstep(DETAIL_FADE * 0.5, DETAIL_FADE, dist);
-    if (detailWeight > 0.0) {
-        float sharp = clamp(cloudsSharpness, 0.05, 0.5) * 2.0;
-        vec3 dq = (p + gWind * 1.15) / DETAIL_TILE + vec3(0.0, time * 0.004, 0.0);
-        vec3 dn = textureLod(cloudDetailNoise, dq, Lod(footprint, DETAIL_TEXEL)).rgb;
-        float hf = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
-        float hfMod = mix(1.0 - hf, hf, clamp(h * 6.0, 0.0, 1.0));
-        float eroded = clamp(Remap(d, hfMod * 0.5 * sharp, 1.0, 0.0, 1.0) * 2.0, 0.0, 1.0);
-        // Far away: the eroded field's average instead
-        return mix(CloudErodedAverage(d), eroded, detailWeight);
+    vec4 noise;
+    inside = CloudBillows(q, h, footprint, noise);
+    float reach = CloudDetailDepth();
+    if (inside <= 0.0) return 0.0;
+    if (inside < reach + CLOUD_SKIN) {
+        float weight = 1.0 - smoothstep(DETAIL_FADE * 0.5, DETAIL_FADE, dist);
+        float carve = 0.45;
+        if (weight > 0.0) carve = mix(carve, CloudDetail(q, noise, h.above, footprint), weight);
+        inside -= reach * carve;
     }
-    return CloudErodedAverage(d);
+    // Close by the skin is as crisp as the small lumps it covers
+    return CloudSkin(inside, h.above, mix(16.0, CLOUD_SKIN, smoothstep(800.0, 9000.0, dist)));
 }
 
-// ----------------------------------------------------------------------------------------
-// Geometry / lighting helpers
-// ----------------------------------------------------------------------------------------
 float HenyeyGreenstein(float cosTheta, float g)
 {
     float g2 = g * g;
@@ -131,18 +117,64 @@ vec3 SkyGradient(vec3 dir, vec3 toSun, float sunsetFactor, float nightFactor)
     return sky;
 }
 
-// Interleaved gradient noise (Jimenez 2014), a different offset per frame and per use
+// Interleaved gradient noise (Jimenez 2014) over the image; from frame to frame each pixel goes on
+// by the golden ratio, so any few frames in a row cover its range evenly and their mean is smooth
 float Jitter(float salt)
 {
-    vec2 jp = gl_FragCoord.xy + vec2(5.588238, 3.7342) * (float(jitterFrame % 64) + salt * 17.0);
-    return fract(52.9829189 * fract(dot(jp, vec2(0.06711056, 0.00583715))));
+    vec2 jp = gl_FragCoord.xy + vec2(47.0, 17.0) * salt;
+    return fract(52.9829189 * fract(dot(jp, vec2(0.06711056, 0.00583715))) + 0.61803399 * float(jitterFrame % 1024));
+}
+
+// Optical depth toward the sun, in growing steps: the first billows count, then the bulk
+float SunDepth(vec3 q, float altitude, vec2 region, float dist, float footprint, vec3 toSun, float jitter, int steps)
+{
+    float depth = 0.0, len = 24.0, t = 0.0;
+    for (int j = 0; j < steps; j++) {
+        float s = t + len * (0.25 + 0.6 * jitter);
+        float a = altitude + toSun.y * s;
+        if (a > CLOUD_BOTTOM + region.y + 60.0 || a < CLOUD_BOTTOM) break;
+        vec3 lq = q + toSun * s;
+        lq.xz += vec2(1.0, 0.35) * toSun.y * s * 0.16; // CloudSpace's lean, higher up
+        CloudHullSample h = CloudHull(lq, a, region, footprint);
+        // The nearest steps see the fine billows too: they shade one another
+        float inside;
+        if (j < 2 && dist < 14000.0) depth += CloudDensity(lq, h, dist, footprint + len * 0.25, inside) * len;
+        else depth += CloudDensityCoarse(lq, h, footprint + len * 0.5) * len;
+        t += len;
+        len *= 2.0;
+    }
+    return depth * SIGMA;
+}
+
+// High ice clouds: a thin sheet of combed fibres (one look, no march)
+vec4 Cirrus(vec3 dir, float mu, vec3 sunThere, vec3 skyAbove, vec3 skyBehind)
+{
+    if (cloudsHigh <= 0.001 || dir.y < 0.015) return vec4(0.0);
+    float t = RaySphere(gCamPos, dir, EARTH_RADIUS + CIRRUS_ALTITUDE).y;
+    vec3 p = gCamPos + dir * t;
+    vec2 xz = p.xz + gWind.xz * 1.6;
+    xz = mat2(0.86, -0.5, 0.5, 0.86) * xz; // Combed across the lower clouds' wind
+    float lod = max(log2(t * gPixelAngle / max(dir.y, 0.05) / WEATHER_TEXEL), 0.0);
+    float patches = textureLod(cloudWeather, xz / 95000.0, lod - 1.7).b;
+    vec2 fibre = textureLod(cloudWeather, xz / 38000.0 + vec2(patches * 0.05), lod - 0.3).ab;
+    float fine = textureLod(cloudWeather, xz * vec2(1.0, 1.3) / 9000.0 + 0.37, lod + 1.7).a;
+    float cover = smoothstep(1.0 - cloudsHigh * 1.05, 1.35 - cloudsHigh * 0.55, patches);
+    float d = cover * pow(clamp(fibre.x * 0.75 + fine * 0.35, 0.0, 1.0), 1.6) * mix(0.5, 1.0, fibre.y);
+    // The sheet is seen at a slant: more ice along the ray, up to a point
+    float opacity = 1.0 - exp(-d * 0.55 / max(dir.y, 0.22));
+    // Ice scatters strongly forward: veils glow around the sun
+    float phase = mix(HenyeyGreenstein(mu, 0.82), HenyeyGreenstein(mu, 0.1), 0.55) + 0.05;
+    vec3 light = sunThere * phase + skyAbove * 0.7;
+    // Into the horizon's haze with the distance
+    float haze = 1.0 - exp(-t / 90000.0);
+    return vec4(mix(light, skyBehind, haze) * opacity, opacity);
 }
 
 void main()
 {
     vec3 dir = normalize(WorldDir);
     // Before any branch: derivatives are only defined in uniform control flow
-    gPixelAngle = max(length(fwidth(dir)), 1e-5);
+    gPixelAngle = max(length(fwidth(dir)) * 0.7 * (footprintScale > 0.0 ? footprintScale : 1.0), 1e-5);
     vec3 toSun = normalize(sunDir);
     gCamPos = vec3(invView[3]);
     gCamPos.y = max(gCamPos.y, 0.0);
@@ -153,66 +185,84 @@ void main()
 
     bool physical = physicalAtmosphere == 1;
     vec3 atmoCam = vec3(cameraWorldPos.x, max(cameraWorldPos.y, 1.0), cameraWorldPos.z);
+    vec3 night = vec3(0.0); // The night keeps a floor: the gradient's night colours (moonlight, airglow)
     vec3 sky;
-    vec3 sunLight;
-    vec3 sunDisk;
     float mu = dot(dir, toSun);
     if (physical) {
-        // The night keeps a floor: the gradient's night colours (moonlight, airglow)
-        sky = AtmoSkyRadiance(dir, atmoCam, toSun) * sunIlluminance
-            + pow(mix(horizonNight, zenithNight, pow(max(dir.y, 0.0), 0.45)), vec3(2.2)) * nightFactor;
-        sunLight = sunIlluminance * AtmoSunlight(AtmoRadius(atmoCam), toSun.y);
-        // The disc, limb-darkened, through the air in front of it
-        float cosR = cos(sunAngularRadius);
-        float disc = smoothstep(cosR - 0.00002, cosR + 0.00002, mu);
-        float x = clamp((1.0 - mu) / (1.0 - cosR), 0.0, 1.0);
-        sunDisk = sunLight * disc * (1.0 - 0.4 * x) * 40.0;
-        if (dir.y < 0.0 && RaySphere(gCamPos, dir, EARTH_RADIUS).x > 0.0) sunDisk = vec3(0.0);
+        night = pow(mix(horizonNight, zenithNight, pow(max(dir.y, 0.0), 0.45)), vec3(2.2)) * nightFactor;
+        night *= mix(0.35, 1.0, smoothstep(-0.05, 0.0, dir.y)); // The land under it is darker still
+        sky = AtmoSkyRadiance(dir, atmoCam, toSun);
+        // Close around the sun the haze's glow is steeper than the look-up table is fine (rings):
+        // marched here
+        float glow = smoothstep(0.93, 0.975, mu);
+        if (glow > 0.0 && toSun.y > -0.12) sky = mix(sky, AtmoSkyMarch(dir, atmoCam, toSun, 20), glow);
+        sky = sky * sunIlluminance + night;
     } else {
         sky = SkyGradient(dir, toSun, sunsetFactor, nightFactor);
-        sunLight = sunColor * SunTransmittance(toSun) * (1.0 - nightFactor) * 3.0;
-        sunDisk = sunLight * smoothstep(0.99985, 0.99993, mu) * 8.0;
     }
 
-    vec3 color = sky + sunDisk;
+    vec3 color = sky;
     float cloudTransmittance = 1.0;
+    CloudDistance = 0.0;
 
     if (cloudsEnabled == 1)
     {
+        CloudSetup();
+
+        // What the clouds see of the sky above them, and of the ground below
+        vec3 sunLight, skyAbove, groundBelow;
+        if (physical) {
+            vec3 side = normalize(vec3(-toSun.x, 0.35, -toSun.z));
+            vec3 toward = normalize(vec3(toSun.x, 0.5, toSun.z));
+            skyAbove = (AtmoSkyRadiance(vec3(0.0, 1.0, 0.0), atmoCam, toSun) * 0.4
+                      + AtmoSkyRadiance(side, atmoCam, toSun) * 0.35
+                      + AtmoSkyRadiance(toward, atmoCam, toSun) * 0.25) * sunIlluminance
+                      + pow(zenithNight, vec3(2.2)) * nightFactor * 2.0;
+            sunLight = sunIlluminance * AtmoSunlight(AtmoRadius(atmoCam), toSun.y);
+            groundBelow = groundSeen * (sunLight * max(toSun.y, 0.0) / PI + skyAbove);
+        } else {
+            skyAbove = SkyGradient(vec3(0.0, 1.0, 0.0), toSun, sunsetFactor, nightFactor) * 0.7
+                     + SkyGradient(normalize(vec3(-toSun.x, 0.3, -toSun.z)), toSun, sunsetFactor, nightFactor) * 0.3;
+            sunLight = sunColor * SunTransmittance(toSun) * (1.0 - nightFactor) * 6.0;
+            groundBelow = skyAbove * 0.4;
+        }
+
+        // What lights the clouds: the sun as long as it reaches the highest of them, then the moon
+        // (which stands higher the deeper the sun is: sky_composite.frag draws it there)
+        vec3 toLight = toSun, illuminance = sunIlluminance;
+        if (physical && toSun.y < -0.14) {
+            toLight = AtmoMoonDirection(toSun);
+            illuminance = vec3(0.48, 0.68, 1.0) * 0.009 * smoothstep(0.14, 0.26, -toSun.y);
+        }
+        float muLight = dot(dir, toLight);
+
+        vec3 sunHigh = physical ? illuminance * AtmoSunlight(ATMO_BOTTOM + CIRRUS_ALTITUDE, toLight.y) : sunLight;
+        vec4 ice = Cirrus(dir, muLight, sunHigh, skyAbove, sky);
+        color = color * (1.0 - ice.a) + ice.rgb;
+        cloudTransmittance = 1.0 - ice.a;
+        // The veils drift 1.6 times as fast as the clouds below: seen from here, like clouds this near
+        if (ice.a > 0.02) CloudDistance = CIRRUS_ALTITUDE / max(dir.y, 0.015) / 1.6;
+
         // March segment through the cloud shell
         vec2 inner = RaySphere(gCamPos, dir, EARTH_RADIUS + CLOUD_BOTTOM);
         vec2 outer = RaySphere(gCamPos, dir, EARTH_RADIUS + CLOUD_TOP);
-        float tStart = max(inner.y, 0.0);
-        float tEnd = outer.y;
+        float altitude0 = gCamPos.y;
+        float tStart = altitude0 < CLOUD_BOTTOM ? max(inner.y, 0.0) : (altitude0 > CLOUD_TOP ? max(outer.x, 0.0) : 0.0);
+        float tEnd = altitude0 > CLOUD_TOP && outer.x < 0.0 ? -1.0 : outer.y;
+        if (altitude0 > CLOUD_BOTTOM && inner.x > 0.0) tEnd = min(tEnd, inner.x);
         // Below the ground horizon the ray hits the planet before the clouds
         vec2 ground = RaySphere(gCamPos, dir, EARTH_RADIUS);
-        if (ground.x > 0.0) tEnd = -1.0;
+        if (ground.x > 0.0 && altitude0 < CLOUD_BOTTOM) tEnd = -1.0;
         tEnd = min(tEnd, tStart + MAX_MARCH);
 
         if (tEnd > tStart && tStart < 150000.0)
         {
-            CloudSetup();
-
-            // Sky light: the cloud top sees the zenith, the base sees the (darker) haze/ground bounce
-            vec3 ambientTop, ambientBottom;
-            if (physical) {
-                // What the cloud's top and base see: the sky overhead and around, the horizon
-                // and the ground below (the sky-view LUT, at the camera's altitude)
-                vec3 side = normalize(vec3(-toSun.x, 0.3, -toSun.z));
-                ambientTop = (AtmoSkyRadiance(vec3(0.0, 1.0, 0.0), atmoCam, toSun) * 1.4
-                            + AtmoSkyRadiance(side, atmoCam, toSun) * 0.6) * sunIlluminance;
-                ambientBottom = AtmoSkyRadiance(normalize(vec3(-toSun.x, 0.02, -toSun.z)), atmoCam, toSun) * sunIlluminance * 0.45;
-            } else {
-                ambientTop = SkyGradient(vec3(0.0, 1.0, 0.0), toSun, sunsetFactor, nightFactor) * 1.4
-                           + SkyGradient(normalize(vec3(-toSun.x, 0.3, -toSun.z)), toSun, sunsetFactor, nightFactor) * 0.6;
-                ambientBottom = SkyGradient(normalize(vec3(-toSun.x, 0.05, -toSun.z)), toSun, sunsetFactor, nightFactor) * 0.45;
-            }
-            // The phase does not change along the ray: once per pixel
-            float phase[3];
-            for (int o = 0; o < 3; o++) {
-                float c = pow(0.5, float(o));
-                phase[o] = max(mix(HenyeyGreenstein(mu, 0.7 * c), HenyeyGreenstein(mu, -0.25 * c), 0.25) * 4.0 * PI, 0.4);
-            }
+            // The phase does not change along the ray: once per pixel. A sharp peak for the rim
+            // around the sun, a broad forward lobe, a little back toward it
+            float once = HenyeyGreenstein(muLight, 0.88) * 0.22 + HenyeyGreenstein(muLight, 0.55) * 0.48 + HenyeyGreenstein(muLight, -0.3) * 0.3;
+            float flatter = mix(HenyeyGreenstein(muLight, 0.35), 1.0 / (4.0 * PI), 0.4);
+            // Seen with the sun behind the camera, thin skins look dark; looking into the sun they glow
+            float powderAmount = (1.0 - smoothstep(-0.3, 0.6, muLight)) * 0.55 + 0.25;
 
             float jitter = Jitter(0.0);
             float lightJitter = Jitter(1.0);
@@ -221,107 +271,123 @@ void main()
             float transmittance = 1.0;
             float depthSum = 0.0, depthWeight = 0.0; // Where the cloud is (for the haze)
 
-            // Short steps where the cloud is (a fraction of light's 1/SIGMA = 33 m fade length,
-            // growing with distance where a pixel covers more), three times longer through empty sky
-            float fineStep = clamp(40.0 + tStart * 0.005, 40.0, 350.0);
-            float t = tStart + fineStep * 3.0 * jitter;
-            bool inCloud = false;
-            int emptyRun = 0;
+            float t = tStart;
+            float fineStep = clamp(13.0 + t * 0.0056, 13.0, 260.0);
+            t += fineStep * jitter;
+            vec2 region = vec2(0.0);
+            vec3 sunHere = sunLight;
+            bool sunKnown = false;
+            float emptyAt = tStart; // The last point known to lie outside the clouds
+            bool wasEmpty = true;
 
             for (int i = 0; i < MAX_ITERATIONS; i++)
             {
-                if (t > tEnd || transmittance < 0.02) break;
-                fineStep = clamp(40.0 + t * 0.005, 40.0, 350.0);
+                if (t > tEnd || transmittance < 0.015) break;
+                fineStep = clamp(13.0 + t * 0.0056, 13.0, 260.0);
                 vec3 p = gCamPos + dir * t;
-                float h = HeightFraction(p);
+                float altitude = CloudAltitude(p);
                 float footprint = Footprint(p, dir, t);
+                region = CloudRegion(p);
+                vec3 q = CloudSpace(p, altitude);
+                CloudHullSample h = CloudHull(q, altitude, region, footprint);
 
-                if (!inCloud) {
-                    // Empty sky: the cheap shape only. A hit backs up one long step so the fine
-                    // march starts just before the cloud's surface.
-                    if (h >= 0.0 && h <= 1.0 && CloudShape(p, h, Lod(footprint, SHAPE_TEXEL)) > 0.0) {
-                        inCloud = true;
-                        emptyRun = 0;
-                        t = max(t - fineStep * 3.0, tStart) + fineStep * jitter;
-                        continue;
+                float outside = -(h.depth + CloudMargin(h));
+                if (outside >= 0.0) {
+                    // Leap to where the hull may begin (a little short of it: its depth is a guess)
+                    emptyAt = t;
+                    wasEmpty = true;
+                    t += clamp(outside * 0.5, fineStep, 1000.0);
+                    continue;
+                }
+
+                float inside;
+                float density = CloudDensity(q, h, t, footprint, inside);
+                if (density <= 0.002) {
+                    emptyAt = t;
+                    wasEmpty = true;
+                    t += fineStep * 1.35;
+                    continue;
+                }
+                if (wasEmpty) {
+                    // Entered since the last step: find the surface and go on from there. (Taking the
+                    // cloud from wherever the step fell, the same on every pixel of a row, drew
+                    // shelves across distant clouds)
+                    wasEmpty = false;
+                    float outT = emptyAt, inT = t;
+                    for (int k = 0; k < 4; k++) {
+                        float m = 0.5 * (outT + inT);
+                        vec3 mp = gCamPos + dir * m;
+                        float ma = CloudAltitude(mp), inM;
+                        vec3 mq = CloudSpace(mp, ma);
+                        CloudHullSample mh = CloudHull(mq, ma, region, footprint);
+                        if (mh.depth + CloudMargin(mh) > 0.0 && CloudDensity(mq, mh, m, footprint, inM) > 0.002) inT = m;
+                        else outT = m;
                     }
-                    t += fineStep * 3.0;
-                    continue;
+                    t = outT + fineStep * 0.5 * jitter;
+                    p = gCamPos + dir * t;
+                    altitude = CloudAltitude(p);
+                    q = CloudSpace(p, altitude);
+                    h = CloudHull(q, altitude, region, footprint);
+                    density = CloudDensity(q, h, t, footprint, inside);
                 }
+                // Steps in thick cloud may be longer once little of it is still seen
+                float stepLen = fineStep * mix(1.8, 1.0, transmittance);
 
-                float density = (h >= 0.0 && h <= 1.0) ? CloudDensity(p, h, t, footprint) : 0.0;
-                if (density <= 0.001) {
-                    // Out of the cloud for a while: back to long steps
-                    if (++emptyRun > 4) inCloud = false;
-                    t += fineStep;
-                    continue;
-                }
-                emptyRun = 0;
-
-                // Light march toward the sun (growing, jittered steps, no erosion detail)
-                float lightDepth = 0.0;
-                // Longer light steps far away (smoothly: a switch would draw a line across the sky)
-                float ls = mix(40.0, 90.0, smoothstep(4000.0, 30000.0, t));
-                float lightLod = Lod(footprint, SHAPE_TEXEL) + 1.0;
-                vec3 lp = p + toSun * ls * lightJitter;
-                for (int j = 0; j < LIGHT_STEPS; j++) {
-                    lp += toSun * ls;
-                    float lh = HeightFraction(lp);
-                    if (lh > 1.0) break;
-                    if (lh >= 0.0) lightDepth += CloudShape(lp, lh, lightLod) * ls;
-                    ls *= 1.8;
-                }
-
-                // Multiple scattering approximation (Wrenninge 2013): sum of attenuated octaves,
-                // each with weaker extinction and a flatter phase. Thick clouds stay luminous
-                // inside instead of turning into grey/black blobs.
-                vec3 sunScatter = vec3(0.0);
-                float a = 1.0, b = 1.0;
-                // The sun at this very point: through the air above it (at 2 km it still shines
+                float sunDepth = SunDepth(q, altitude, region, t, footprint, toLight, lightJitter, transmittance > 0.25 ? LIGHT_STEPS : LIGHT_STEPS - 2);
+                // The sun at this very cloud: through the air above it (at 2 km it still shines
                 // after sunset on the ground)
-                vec3 sunHere = sunLight;
-                if (physical) {
+                if (physical && !sunKnown) {
                     vec3 wp = p + vec3(0.0, atmoCam.y - gCamPos.y, 0.0);
-                    sunHere = sunIlluminance * AtmoSunlight(AtmoRadius(wp), dot(AtmoUp(wp), toSun)) * 3.0;
+                    sunHere = illuminance * AtmoSunlight(AtmoRadius(wp), dot(AtmoUp(wp), toLight));
+                    sunKnown = true;
                 }
-                for (int o = 0; o < 3; o++) {
-                    sunScatter += sunHere * a * exp(-lightDepth * SIGMA * b) * phase[o];
-                    a *= 0.5; b *= 0.3;
-                }
-                // Powder: thin cloud edges facing away from the sun look darker (in-scattering deficit)
-                float powder = 1.0 - exp(-density * 8.0 - lightDepth * SIGMA * 0.5);
 
-                vec3 S = sunScatter * mix(0.55, 1.0, powder)
-                       + mix(ambientBottom, ambientTop, h) * (0.75 + 0.5 * h);
-                float stepT = exp(-density * SIGMA * fineStep);
+                float powder = 1.0 - powderAmount * exp(-(max(inside, 0.0) / 60.0 + sunDepth * 0.6));
+                float many = exp(-sunDepth * 0.33) * 1.3 * flatter
+                           + (exp(-sunDepth * 0.11) * 1.15 + exp(-sunDepth * 0.03) * 0.42) / (4.0 * PI);
+                vec3 S = sunHere * (once * exp(-sunDepth) + many * powder);
+
+                // The open sky reaches the outside of a cloud and its top; the ground its base
+                float up = clamp(h.above / h.thickness, 0.0, 1.0);
+                float open = exp(-max(h.depth, 0.0) / 260.0);
+                S += skyAbove * mix(0.35, 1.0, up) * mix(0.30, 1.0, open)
+                   + groundBelow * (1.0 - up) * mix(0.4, 0.9, open);
+
+                float stepT = exp(-density * SIGMA * stepLen);
                 // Energy-conserving integration of in-scattering over the step
                 float absorbed = transmittance * (1.0 - stepT);
                 scattered += absorbed * S;
                 depthSum += absorbed * t;
                 depthWeight += absorbed;
                 transmittance *= stepT;
-                t += fineStep;
+                t += stepLen;
             }
 
-            // Aerial perspective: distant clouds fade into the horizon haze, by where they are
-            float cloudDist = depthWeight > 1e-4 ? depthSum / depthWeight : tStart;
-            if (physical) {
-                // The air between the camera and the cloud: the cloud's light dims and takes the
-                // air's colour on the way
-                vec3 airL, airT;
-                AtmoIntegrate(atmoCam, dir, cloudDist, toSun, 10, Jitter(2.0), airL, airT);
-                scattered = scattered * airT + airL * sunIlluminance * (1.0 - transmittance);
-            } else {
-                float haze = 1.0 - exp(-cloudDist * 0.000022);
-                vec3 horizonColor = mix(mix(horizonDay, horizonSunset, sunsetFactor), horizonNight, nightFactor);
-                scattered = mix(scattered, horizonColor * (1.0 - transmittance), haze * 0.85);
+            // Nothing is left behind a cloud this thick
+            transmittance = clamp((transmittance - 0.015) / 0.985, 0.0, 1.0);
+
+            if (depthWeight > 1e-4) {
+                // Aerial perspective: distant clouds fade into the horizon haze, by where they are
+                float cloudDist = depthSum / depthWeight;
+                if (physical) {
+                    // The air between the camera and the cloud: the cloud's light dims and takes the
+                    // air's colour on the way
+                    vec3 airL, airT;
+                    AtmoIntegrate(atmoCam, dir, cloudDist, toSun, 8, Jitter(2.0), airL, airT);
+                    scattered = scattered * airT + (airL * sunIlluminance + night * (1.0 - airT)) * (1.0 - transmittance);
+                } else {
+                    float haze = 1.0 - exp(-cloudDist * 0.000022);
+                    vec3 horizonColor = mix(mix(horizonDay, horizonSunset, sunsetFactor), horizonNight, nightFactor);
+                    scattered = mix(scattered, horizonColor * (1.0 - transmittance), haze * 0.85);
+                }
+                // The farthest clouds melt into the sky behind them instead of ending on a line
+                float gone = smoothstep(tStart + MAX_MARCH * 0.55, tStart + MAX_MARCH, cloudDist);
+                transmittance = mix(transmittance, 1.0, gone);
+                scattered *= 1.0 - gone;
+                color = color * transmittance + scattered;
+                cloudTransmittance *= transmittance;
+                if (transmittance < 0.95) CloudDistance = cloudDist;
             }
-            // The farthest clouds melt into the horizon instead of ending on a hard line
-            float horizonFade = smoothstep(0.0, 0.06, dir.y);
-            transmittance = mix(1.0, transmittance, horizonFade);
-            scattered *= horizonFade;
-            color = color * transmittance + scattered;
-            cloudTransmittance = transmittance;
         }
     }
 

@@ -1166,6 +1166,8 @@ void ScriptEditor::RenderMenuBar(SceneManager& scene)
 		{
 			if (ImGui::MenuItem("Start() callback")) InsertAtCursor("function Start()\n\nend\n");
 			if (ImGui::MenuItem("Update(dt) callback")) InsertAtCursor("function Update(dt)\n\nend\n");
+			if (ImGui::MenuItem("OnCollisionEnter(other, hit) callback")) InsertAtCursor("function OnCollisionEnter(other, hit)\n\nend\n");
+			if (ImGui::MenuItem("OnTriggerEnter(other) callback")) InsertAtCursor("function OnTriggerEnter(other)\n\nend\n");
 			ImGui::Separator();
 			if (ImGui::MenuItem("This object (gameObject)")) InsertAtCursor("local self = gameObject\n");
 			if (ImGui::MenuItem("Texture file..."))

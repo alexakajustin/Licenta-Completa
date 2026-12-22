@@ -3,6 +3,9 @@
 #include "Scene/Component.h"
 #include "Simulation/JoltCommon.h"
 #include <Jolt/Physics/Body/BodyID.h>
+#include <Jolt/Physics/Collision/Shape/Shape.h>
+
+struct MeshData;
 #include <glm/glm.hpp>
 
 class RigidBody : public Component {
@@ -29,6 +32,8 @@ public:
     bool GetLockRotation() const { return mLockRotation; }
 
     void RecreateBody();
+    // Off: out of the physics world (kept, its settings too); on: back in
+    void SetBodyEnabled(bool enabled) { if (enabled) CreateBody(); else DestroyBody(); }
 
     // Properties
     void SetType(BodyType type);
@@ -36,11 +41,21 @@ public:
     void SetFriction(float friction);
     void SetRestitution(float restitution);
     void SetLinearVelocity(const glm::vec3& velocity);
+    glm::vec3 GetLinearVelocity() const;
+    void SetPosition(const glm::vec3& position, bool activate = true);
     void SetLockRotation(bool lock);
     void AddForce(const glm::vec3& force);
     void AddImpulse(const glm::vec3& impulse);
+    bool IsSensor() const { return mIsSensor; }
+    bool IsInitialized() const { return mIsInitialized; }
 
     JPH::BodyID GetBodyID() const { return mBodyID; }
+
+    // A shape built in advance (a worker thread: big terrain meshes take long to cook); the next
+    // CreateBody uses it instead of building one from the colliders
+    void SetPrebuiltShape(JPH::ShapeRefC shape) { mPrebuiltShape = shape; }
+    // Static triangle mesh shape of a mesh (scaled); thread-safe
+    static JPH::ShapeRefC BuildStaticMeshShape(const MeshData& md, const glm::vec3& scale);
 
 private:
     void CreateBody();
@@ -53,5 +68,7 @@ private:
     bool mLockRotation = false;
 
     JPH::BodyID mBodyID;
+    JPH::ShapeRefC mPrebuiltShape;
     bool mIsInitialized = false;
+    bool mIsSensor = false;
 };

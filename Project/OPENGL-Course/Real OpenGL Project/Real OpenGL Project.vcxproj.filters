@@ -168,6 +168,15 @@
     <ClCompile Include="Rendering\AmbientOcclusion.cpp">
       <Filter>Rendering</Filter>
     </ClCompile>
+    <ClCompile Include="Rendering\PlanarReflection.cpp">
+      <Filter>Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\SkyPass.cpp">
+      <Filter>Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\CloudVolume.cpp">
+      <Filter>Rendering</Filter>
+    </ClCompile>
     <ClCompile Include="Editor\DebugOverlay.cpp">
       <Filter>Editor</Filter>
     </ClCompile>
@@ -229,6 +238,18 @@
       <Filter>Simulation</Filter>
     </ClCompile>
     <ClCompile Include="Procedural\HydraulicErosionNode.cpp">
+      <Filter>Procedural</Filter>
+    </ClCompile>
+    <ClCompile Include="Procedural\LandscapeErosionNode.cpp">
+      <Filter>Procedural</Filter>
+    </ClCompile>
+    <ClCompile Include="Procedural\LandscapeEvolution.cpp">
+      <Filter>Procedural</Filter>
+    </ClCompile>
+    <ClCompile Include="Procedural\FlowRouting.cpp">
+      <Filter>Procedural</Filter>
+    </ClCompile>
+    <ClCompile Include="Procedural\ParallelRows.cpp">
       <Filter>Procedural</Filter>
     </ClCompile>
     <ClCompile Include="External Libs\imnodes\imnodes.cpp">
@@ -324,6 +345,18 @@
     <ClCompile Include="Tests\ScriptEditorTests.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Tests\PhysicsAudioTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Tests\ChunkWorldTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Tests\WorldRiversTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Tests\LandscapeTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Scene\Player.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -354,7 +387,25 @@
     <ClCompile Include="Core\ScriptApi.cpp">
       <Filter>Core</Filter>
     </ClCompile>
+    <ClCompile Include="Procedural\ChunkWorld.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Procedural\WorldRivers.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Core\GpuDispatch.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Procedural\TerrainChunks.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Scene\GameObjectRegistry.cpp">
+      <Filter>Scene</Filter>
+    </ClCompile>
+    <ClCompile Include="Core\AudioSystem.cpp">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="Scene\AudioSource.cpp">
       <Filter>Scene</Filter>
     </ClCompile>
     <ClCompile Include="Editor\ScriptEditor.cpp">
@@ -1774,6 +1825,18 @@
     <ClInclude Include="Procedural\HydraulicErosionNode.h">
       <Filter>Procedural</Filter>
     </ClInclude>
+    <ClInclude Include="Procedural\LandscapeErosionNode.h">
+      <Filter>Procedural</Filter>
+    </ClInclude>
+    <ClInclude Include="Procedural\LandscapeEvolution.h">
+      <Filter>Procedural</Filter>
+    </ClInclude>
+    <ClInclude Include="Procedural\FlowRouting.h">
+      <Filter>Procedural</Filter>
+    </ClInclude>
+    <ClInclude Include="Procedural\ParallelRows.h">
+      <Filter>Procedural</Filter>
+    </ClInclude>
     <ClInclude Include="Procedural\DropletErosion.h">
       <Filter>Procedural</Filter>
     </ClInclude>
@@ -2350,6 +2413,15 @@
     <ClInclude Include="Rendering\AmbientOcclusion.h">
       <Filter>Rendering</Filter>
     </ClInclude>
+    <ClInclude Include="Rendering\PlanarReflection.h">
+      <Filter>Rendering</Filter>
+    </ClInclude>
+    <ClInclude Include="Rendering\SkyPass.h">
+      <Filter>Rendering</Filter>
+    </ClInclude>
+    <ClInclude Include="Rendering\CloudVolume.h">
+      <Filter>Rendering</Filter>
+    </ClInclude>
     <ClInclude Include="Scene\AssetManager.h">
       <Filter>Scene</Filter>
     </ClInclude>
@@ -2587,8 +2659,29 @@
     <ClInclude Include="Core\ScriptApi.h">
       <Filter>Core</Filter>
     </ClInclude>
+    <ClInclude Include="Procedural\ChunkWorld.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Procedural\WorldRivers.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Core\GpuDispatch.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Procedural\TerrainChunks.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
     <ClInclude Include="Scene\GameObjectRegistry.h">
       <Filter>Scene</Filter>
+    </ClInclude>
+    <ClInclude Include="Core\AudioSystem.h">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="Scene\AudioSource.h">
+      <Filter>Scene</Filter>
+    </ClInclude>
+    <ClInclude Include="External Libs\miniaudio\miniaudio.h">
+      <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="Editor\ScriptEditor.h">
       <Filter>Editor</Filter>

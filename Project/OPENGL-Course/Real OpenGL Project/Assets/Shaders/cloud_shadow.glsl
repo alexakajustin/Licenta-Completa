@@ -17,7 +17,7 @@ const int CLOUD_SHADOW_SIZE = 180; // Texels along a side (CloudShadowMap::SIZE)
 
 layout(std140) uniform CloudShadowBlock {
     vec4 cloudShadowArea;        ///< xy: world xz of the map's corner, z: its size (m), w: 1 = on
-    vec4 cloudShadowSun;         ///< xy: toSun.xz / toSun.y (xz shift per metre of height), z: strength
+    vec4 cloudShadowSun;         ///< xy: toSun.xz / toSun.y (xz shift per metre of height), z: strength, w: the sun seen through the clouds
     uvec4 cloudShadowData[1013]; ///< SIZE x SIZE nibbles, row by row from the corner: sun transmittance
 };
 
@@ -30,6 +30,13 @@ float CloudShadowTexel(ivec2 c)
     uint byteValue = (word >> uint((byteIndex & 3) * 8)) & 255u;
     uint nibble = (i & 1) == 0 ? (byteValue & 15u) : (byteValue >> 4u);
     return float(nibble) / 15.0;
+}
+
+/// How much of the sun's disc the camera sees through the clouds (0: behind one). What shows the
+/// sun itself, its glitter on the water, goes with it; the light on the ground with CloudShadow
+float SunThroughClouds()
+{
+    return cloudShadowArea.w < 0.5 ? 1.0 : cloudShadowSun.w;
 }
 
 /// Sun light reaching worldPos through the clouds: 1 = clear sky, 1 - strength under a cloud

@@ -1,6 +1,8 @@
 #include "Rendering/Material.h"
 #include <fstream>
 #include <sstream>
+#include <map>
+#include <mutex>
 #include <glm/gtc/type_ptr.hpp>
 #include "Rendering/Renderer.h" // To access default shaders if needed
 
@@ -134,12 +136,7 @@ void Material::Bind(GLuint overrideProgram)
 		if (Shader::IsEngineManagedUniform(name)) continue;
 		GLint loc = GetLoc(name);
 		if (loc != -1) {
-			while(glGetError() != GL_NO_ERROR); // clear previous errors
 			glUniform4fv(loc, 1, glm::value_ptr(val));
-			GLenum err = glGetError();
-			if (err != GL_NO_ERROR) {
-				std::cout << "[ERROR] glUniform4fv failed for vec4 uniform: " << name << " at location: " << loc << "\n";
-			}
 		}
 	}
 
@@ -220,8 +217,28 @@ Material* Material::LoadFromFile(const std::string& path)
 
 	if (!vPath.empty() && !fPath.empty())
 	{
-		Shader* s = new Shader();
-		s->CreateFromFiles(vPath.c_str(), fPath.c_str());
+		// One program per shader pair, shared by every material loaded with it (materials don't
+		// own their shader): a streamed chunk's river and lake no longer compile theirs again
+		// (a main-thread stall each, and a program never freed)
+		// (not locked while compiling: a worker's compile waits for the main thread)
+		static std::mutex cacheMutex;
+		static std::map<std::pair<std::string, std::string>, Shader*> cache;
+		const std::pair<std::string, std::string> key{ vPath, fPath };
+		Shader* s = nullptr;
+		{
+			std::lock_guard<std::mutex> lock(cacheMutex);
+			auto it = cache.find(key);
+			if (it != cache.end() && it->second->GetShaderID() != 0) s = it->second;
+		}
+		if (!s) {
+			s = new Shader();
+			s->CreateFromFiles(vPath.c_str(), fPath.c_str());
+			if (s->GetShaderID() != 0) {
+				std::lock_guard<std::mutex> lock(cacheMutex);
+				Shader*& cached = cache[key];
+				if (!cached || cached->GetShaderID() == 0) cached = s;
+			}
+		}
 		mat->SetShader(s);
 	}
 

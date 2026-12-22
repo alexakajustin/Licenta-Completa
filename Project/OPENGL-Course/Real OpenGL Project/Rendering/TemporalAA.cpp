@@ -85,9 +85,10 @@ glm::mat4 TemporalAA::BeginFrame(const glm::mat4& projection, const glm::mat4& v
 	viewProj = projection * view;
 	glm::mat4 prev = hasPrevViewProj ? prevViewProj : viewProj;
 	frameEnabled = enabled && width > 0 && height > 0 && resolveShader.GetShaderID() != 0;
+	usesVelocity = viewportFBO != 0;
 	if (!frameEnabled) {
 		historyValid = false;
-		InstancedGroup::SetVelocityTarget(0);
+		if (usesVelocity) InstancedGroup::SetVelocityTarget(0);
 		UploadFrameBlock(FrameBlock{ glm::vec4(0.0f), viewProj, viewProj }); // Static dither patterns
 		prevViewProj = viewProj;
 		hasPrevViewProj = true;
@@ -137,12 +138,12 @@ void TemporalAA::AllocateHistory(int width, int height)
 }
 
 GLuint TemporalAA::Resolve(GLuint viewportTexture, GLuint depthTexture, int width, int height,
-	const std::function<void()>& renderQuad)
+	const std::function<void()>& renderQuad, bool accumulateAlpha)
 {
 	// The camera of this frame is last frame's for the next one, whatever happens below
 	prevViewProj = viewProj;
 	hasPrevViewProj = true;
-	InstancedGroup::SetVelocityTarget(0);
+	if (usesVelocity) InstancedGroup::SetVelocityTarget(0);
 	if (!frameEnabled || width < 1 || height < 1) return 0;
 
 	GLint oldFbo = 0, oldViewport[4], oldActive = 0;
@@ -155,7 +156,7 @@ GLuint TemporalAA::Resolve(GLuint viewportTexture, GLuint depthTexture, int widt
 
 	AllocateHistory(width, height);
 	const int write = 1 - historyIndex;
-	bool hasVelocity = velocity && velocityWidth == width && velocityHeight == height;
+	bool hasVelocity = usesVelocity && velocity && velocityWidth == width && velocityHeight == height;
 
 	glBindFramebuffer(GL_FRAMEBUFFER, historyFBO[write]);
 	glViewport(0, 0, width, height);
@@ -175,9 +176,11 @@ GLuint TemporalAA::Resolve(GLuint viewportTexture, GLuint depthTexture, int widt
 	glUniform1i(glGetUniformLocation(id, "velocityTex"), 3);
 	glUniform1i(glGetUniformLocation(id, "useVelocity"), hasVelocity ? 1 : 0);
 	glUniformMatrix4fv(glGetUniformLocation(id, "invViewProj"), 1, GL_FALSE, glm::value_ptr(glm::inverse(viewProj)));
-	glUniformMatrix4fv(glGetUniformLocation(id, "viewProj"), 1, GL_FALSE, glm::value_ptr(viewProj));
-	glUniformMatrix4fv(glGetUniformLocation(id, "prevViewProj"), 1, GL_FALSE, glm::value_ptr(historyValid ? historyViewProj : viewProj));
+	// In double precision: a camera that stands still must find every pixel exactly where it is
+	const glm::mat4 reproject(glm::dmat4(historyValid ? historyViewProj : viewProj) * glm::inverse(glm::dmat4(viewProj)));
+	glUniformMatrix4fv(glGetUniformLocation(id, "reproject"), 1, GL_FALSE, glm::value_ptr(reproject));
 	glUniform1i(glGetUniformLocation(id, "historyValid"), historyValid ? 1 : 0);
+	glUniform1i(glGetUniformLocation(id, "accumulateAlpha"), accumulateAlpha ? 1 : 0);
 	renderQuad();
 
 	historyIndex = write;

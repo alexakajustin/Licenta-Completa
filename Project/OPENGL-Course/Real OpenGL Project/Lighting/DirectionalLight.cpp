@@ -72,7 +72,7 @@ glm::mat4 DirectionalLight::CalculateLightTransform(glm::vec3 target)
 	return lightProj * glm::lookAt(target + glm::normalize(-direction) * 250.0f, target, glm::vec3(0.0f, 1.0f, 0.0f));
 }
 
-void DirectionalLight::CalculateCascadedLightMatrices(const glm::mat4& view, const glm::mat4& projection, float near, float far, int cascadeCountIn, float splitLambda)
+void DirectionalLight::CalculateCascadedLightMatrices(const glm::mat4& view, const glm::mat4& projection, float near, float far, int cascadeCountIn, float splitLambda, bool spreadUpdates)
 {
 	const int cascadeCount = std::max(1, std::min(cascadeCountIn, 4));
 	cascadedLightMatrices.clear();
@@ -111,6 +111,8 @@ void DirectionalLight::CalculateCascadedLightMatrices(const glm::mat4& view, con
 	glm::vec3 lightDir = glm::normalize(direction);
 	glm::vec3 up = std::abs(lightDir.y) > 0.99f ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
 
+	cascadeFrame++;
+	for (int i = cascadeCount; i < 4; i++) heldCascades[i] = HeldCascade();
 	for (int i = 0; i < cascadeCount; i++)
 	{
 		float n = splits[i], f = splits[i + 1];
@@ -131,6 +133,25 @@ void DirectionalLight::CalculateCascadedLightMatrices(const glm::mat4& view, con
 		radius = std::ceil(radius * 4.0f) / 4.0f;
 		glm::vec3 center = cameraPos + cameraForward * centerDepth;
 
+		// A cascade rendered over the last frames serves on while the slice's sphere stays inside the
+		// (roomier) one it was fitted to, until its turn comes
+		HeldCascade& held = heldCascades[i];
+		held.render = true;
+		const bool spread = spreadUpdates && i > 0;
+		if (spread) {
+			const float needed = radius;
+			radius = std::ceil(radius * 1.08f * 4.0f) / 4.0f;
+			const bool turn = i == 1 ? (cascadeFrame & 1) == 0 : (cascadeFrame & 3) == (i == 2 ? 1u : 3u);
+			if (!turn && held.radius == radius && held.resolution == resolution && held.lightDir == lightDir
+				&& glm::length(center - held.center) + needed <= radius) {
+				held.render = false;
+				cascadedLightMatrices.push_back(held.matrix);
+				cascadeTexelSizes.push_back(2.0f * radius / resolution);
+				cascadeDepthRanges.push_back(2.0f * std::max(2000.0f, radius * 4.0f));
+				continue;
+			}
+		}
+
 		// The depth range reaches far toward the light: casters outside the slice (a hill, a tall
 		// tree behind the camera) still have to land in the map
 		float zMult = std::max(2000.0f, radius * 4.0f);
@@ -147,6 +168,11 @@ void DirectionalLight::CalculateCascadedLightMatrices(const glm::mat4& view, con
 		lightProjection[3][1] += roundOffset.y;
 
 		cascadedLightMatrices.push_back(lightProjection * lightView);
+		held.matrix = cascadedLightMatrices.back();
+		held.center = center;
+		held.lightDir = lightDir;
+		held.radius = radius;
+		held.resolution = resolution;
 		cascadeTexelSizes.push_back(2.0f * radius / resolution);
 		cascadeDepthRanges.push_back(2.0f * zMult);
 	}
@@ -163,6 +189,7 @@ void DirectionalLight::EnsureCascadeMap(int resolution, int cascadeCount)
 		csm = static_cast<CascadedShadowMap*>(shadowMap.get());
 	}
 	csm->Init((GLuint)resolution, (GLuint)resolution, (GLuint)cascadeCount);
+	for (HeldCascade& held : heldCascades) held = HeldCascade();	// The new maps are empty
 }
 
 DirectionalLight::~DirectionalLight()

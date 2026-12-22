@@ -12,6 +12,8 @@
 #include <iostream>
 #include <GLFW/glfw3.h>
 #include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <set>
 #include <thread>
 #include <unordered_set>
@@ -59,7 +61,12 @@ SceneManager::~SceneManager()
 
 	// Cleanup GPU-driven object occlusion culling resources
 	if (objectBoundsSSBO) glDeleteBuffers(1, &objectBoundsSSBO);
-	if (objectVisibilitySSBO[0]) glDeleteBuffers(2, objectVisibilitySSBO);
+	for (ObjectCullSlot& slot : objectCullSlots) {
+		if (slot.fence) glDeleteSync(slot.fence);
+		if (slot.buffer) glDeleteBuffers(1, &slot.buffer);
+	}
+	if (waterQueries[0]) glDeleteQueries(4, waterQueries);
+	if (waterClipMap) glDeleteTextures(1, &waterClipMap);
 	if (objectCullShader) { delete objectCullShader; objectCullShader = nullptr; }
 }
 
@@ -76,12 +83,20 @@ void SceneManager::AddObject(GameObject* obj)
 	}
 }
 
+void SceneManager::ReleaseBorrowed(GameObject* obj)
+{
+	if (!borrowedObjects.erase(obj)) return;
+	objects.erase(std::remove(objects.begin(), objects.end(), obj), objects.end());
+	selectedObjectIndices.clear();
+}
+
 void SceneManager::RemoveObject(const std::string& name)
 {
 	for (int i = 0; i < (int)objects.size(); i++)
 	{
 		if (objects[i]->GetName() == name)
 		{
+			if (IsBorrowed(objects[i])) { ReleaseBorrowed(objects[i]); return; }	// Not this scene's to delete
 			DeleteGameObject(i);
 			return;
 		}
@@ -331,6 +346,280 @@ GameObject* SceneManager::FindObject(const std::string& name)
 	return nullptr;
 }
 
+bool SceneManager::IsWaterObject(const GameObject* obj)
+{
+	Material* mat = obj ? obj->GetMaterial() : nullptr;
+	if (!mat || !mat->GetShader()) return false;
+	const std::string& vPath = mat->GetShader()->GetVertexPath();
+	return vPath.find("water.vert") != std::string::npos || vPath.find("river.vert") != std::string::npos;
+}
+
+void SceneManager::RefreshWaterSurfaces()
+{
+	auto Mix = [](size_t& sig, size_t v) { sig = (sig ^ v) * 1099511628211ull; };
+	for (auto& entry : waterSurfaces) entry.second.seen = false;
+	waterSignature = 1469598103934665603ull;
+	for (GameObject* obj : objects) {
+		if (!IsWaterObject(obj)) continue;
+		// What it is: its mesh (the vertices' storage, their count, a sample of them) and placement
+		const MeshData& md = obj->GetCPUMeshData();
+		const int count = md.GetVertexCount();
+		const glm::mat4 world = obj->GetWorldMatrix();
+		size_t sig = 1469598103934665603ull;
+		auto MixFloat = [&](float f) { uint32_t u; std::memcpy(&u, &f, 4); Mix(sig, u); };
+		Mix(sig, (size_t)obj);
+		Mix(sig, (size_t)count);
+		Mix(sig, md.indices.size());
+		Mix(sig, (size_t)md.vertices.data());
+		for (int i = 0; i < count; i += std::max(1, count / 32)) for (int c = 0; c < 3; c++) MixFloat(md.vertices[(size_t)i * 14 + c]);
+		for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++) MixFloat(world[c][r]);
+		Mix(waterSignature, sig);
+
+		WaterSurface& surface = waterSurfaces[obj];
+		surface.seen = true;
+		if (surface.signature == sig) continue;
+		surface.signature = sig;
+		surface.boxes.clear();
+		surface.cells.clear();
+		if (count == 0) {	// No CPU mesh: its bounds (a flat plane)
+			glm::vec3 bmin, bmax;
+			obj->GetWorldBounds(bmin, bmax);
+			surface.boxes.push_back({ bmin, bmax });
+			surface.flatHeight = bmax.y;
+			continue;
+		}
+
+		const float CELL = 48.0f;
+		auto Key = [&](float x, float z) { return ((int64_t)std::floor(x / CELL) << 32) ^ (int64_t)(uint32_t)(int)std::floor(z / CELL); };
+		auto Point = [&](size_t i) { const float* v = &md.vertices[i * 14]; return glm::vec3(world * glm::vec4(v[0], v[1], v[2], 1.0f)); };
+		std::unordered_map<int64_t, size_t> cellOf, boxOf;
+		const int step = std::max(1, count / 40000);
+		for (int i = 0; i < count; i += step) {
+			const glm::vec3 p = Point((size_t)i);
+			auto it = cellOf.try_emplace(Key(p.x, p.z), surface.cells.size());
+			if (it.second) surface.cells.push_back({ glm::vec2(p.x, p.z), glm::vec2(p.x, p.z), {} });
+			WaterSurface::Cell& cell = surface.cells[it.first->second];
+			cell.lo = glm::min(cell.lo, glm::vec2(p.x, p.z));
+			cell.hi = glm::max(cell.hi, glm::vec2(p.x, p.z));
+			cell.points.push_back(p);
+		}
+		// Boxes from whole triangles (a lake may be two of them), with room for the waves
+		for (size_t i = 0; i + 2 < md.indices.size(); i += 3) {
+			if (md.indices[i] >= (unsigned)count || md.indices[i + 1] >= (unsigned)count || md.indices[i + 2] >= (unsigned)count) continue;
+			const glm::vec3 a = Point(md.indices[i]), b = Point(md.indices[i + 1]), c = Point(md.indices[i + 2]);
+			const glm::vec3 lo = glm::min(a, glm::min(b, c)) - 1.0f, hi = glm::max(a, glm::max(b, c)) + 1.0f;
+			auto it = boxOf.try_emplace(Key((lo.x + hi.x) * 0.5f, (lo.z + hi.z) * 0.5f), surface.boxes.size());
+			if (it.second) surface.boxes.push_back({ lo, hi });
+			auto& box = surface.boxes[it.first->second];
+			box.first = glm::min(box.first, lo);
+			box.second = glm::max(box.second, hi);
+		}
+	}
+	for (auto it = waterSurfaces.begin(); it != waterSurfaces.end();) it = it->second.seen ? std::next(it) : waterSurfaces.erase(it);
+}
+
+bool SceneManager::IsWaterInFrustum(const Frustum& frustum)
+{
+	RefreshWaterSurfaces();
+	for (GameObject* obj : objects) {
+		auto it = waterSurfaces.find(obj);
+		if (it == waterSurfaces.end() || !obj->GetVisible()) continue;
+		for (auto& box : it->second.boxes)
+			if (frustum.IsBoxVisible(box.first, box.second)) return true;
+	}
+	return false;
+}
+
+bool SceneManager::FindReflectionWaterSurface(const glm::vec3& position, float& height, glm::vec2& slope)
+{
+	// The water nearest the camera; a river's surface then is fitted
+	// with a plane around the camera: it runs downhill, and a level mirror at the camera's height
+	// lies under the water upstream (its bed, above the mirror, got mirrored over the banks: the
+	// reflection went dark facing upstream only) and above it downstream
+	slope = glm::vec2(0.0f);
+	// Every water surface is a candidate: a river runs at its own heights, far from the lake's, and
+	// without a mirror at its height it only had screen-space reflections
+	RefreshWaterSurfaces();
+	float bestDistSq = 1e30f;
+	const WaterSurface* best = nullptr;
+	bool found = false;
+	auto RectDistSq = [&](const glm::vec2& lo, const glm::vec2& hi) {
+		const float dx = std::max({ lo.x - position.x, 0.0f, position.x - hi.x });
+		const float dz = std::max({ lo.y - position.z, 0.0f, position.z - hi.y });
+		return dx * dx + dz * dz;
+	};
+	for (GameObject* obj : objects) {
+		auto it = waterSurfaces.find(obj);
+		if (it == waterSurfaces.end()) continue;
+		const WaterSurface& surface = it->second;
+		if (surface.cells.empty()) {
+			if (surface.boxes.empty()) continue;
+			const auto& b = surface.boxes[0];
+			const float d2 = RectDistSq(glm::vec2(b.first.x, b.first.z), glm::vec2(b.second.x, b.second.z));
+			if (d2 < bestDistSq) { bestDistSq = d2; height = surface.flatHeight; best = nullptr; found = true; }
+			continue;
+		}
+		// The vertex horizontally nearest (a river's surface follows its bed downhill)
+		for (const auto& cell : surface.cells) {
+			if (RectDistSq(cell.lo, cell.hi) >= bestDistSq) continue;
+			for (const glm::vec3& p : cell.points) {
+				const float dx = p.x - position.x, dz = p.z - position.z, d2 = dx * dx + dz * dz;
+				if (d2 < bestDistSq) { bestDistSq = d2; height = p.y; best = &surface; found = true; }
+			}
+		}
+	}
+	if (!found || !best) return found;
+
+	// Weighted least squares y = h + sx*dx + sz*dz over its surface within R of the camera
+	// (nearer counts more). Level water (a lake) fits flat.
+	const float R = 80.0f;
+	double S = 0, Sx = 0, Sz = 0, Sy = 0, Sxx = 0, Sxz = 0, Szz = 0, Sxy = 0, Szy = 0;
+	int n = 0;
+	for (const auto& cell : best->cells) {
+		if (RectDistSq(cell.lo, cell.hi) > R * R) continue;
+		for (const glm::vec3& p : cell.points) {
+			double dx = p.x - position.x, dz = p.z - position.z, dy = p.y - height;
+			double r = std::sqrt(dx * dx + dz * dz);
+			if (r > R) continue;
+			double w = 1.0 - r / R;
+			S += w; Sx += w * dx; Sz += w * dz; Sy += w * dy;
+			Sxx += w * dx * dx; Sxz += w * dx * dz; Szz += w * dz * dz; Sxy += w * dx * dy; Szy += w * dz * dy;
+			n++;
+		}
+	}
+	if (n < 16) return true;
+	// Normal equations for [c, sx, sz]
+	glm::dmat3 A(S, Sx, Sz, Sx, Sxx, Sxz, Sz, Sxz, Szz);
+	if (std::abs(glm::determinant(A)) < 1e-9) return true;
+	glm::dvec3 sol = glm::inverse(A) * glm::dvec3(Sy, Sxy, Szy);
+	glm::vec2 s((float)sol.y, (float)sol.z);
+	if (!std::isfinite(s.x) || !std::isfinite(s.y) || !std::isfinite((float)sol.x)) return true;
+	float len = glm::length(s);
+	if (len > 0.2f) s *= 0.2f / len;	// No steeper than a rapid
+	height += (float)sol.x;
+	slope = s;
+	return true;
+}
+
+void SceneManager::UpdateWaterClipMap()
+{
+	RefreshWaterSurfaces();
+	if (waterSignature == waterClipSignature && (waterClipMap != 0 || waterSurfaces.empty())) return;
+	waterClipSignature = waterSignature;
+	if (waterSurfaces.empty()) { if (waterClipMap) { glDeleteTextures(1, &waterClipMap); waterClipMap = 0; } return; }
+	std::vector<GameObject*> water;
+	for (GameObject* obj : objects) if (waterSurfaces.count(obj)) water.push_back(obj);
+
+	// The water's triangles, in the world
+	struct Tri { glm::vec3 a, b, c; };
+	std::vector<Tri> tris;
+	glm::vec2 lo(1e30f), hi(-1e30f);
+	for (GameObject* obj : water) {
+		const MeshData& md = obj->GetCPUMeshData();
+		const glm::mat4 world = obj->GetWorldMatrix();
+		if (md.GetVertexCount() == 0 || md.indices.size() < 3) {	// No CPU mesh: its bounds' top
+			glm::vec3 bmin, bmax;
+			obj->GetWorldBounds(bmin, bmax);
+			glm::vec3 p00(bmin.x, bmax.y, bmin.z), p10(bmax.x, bmax.y, bmin.z), p01(bmin.x, bmax.y, bmax.z), p11(bmax.x, bmax.y, bmax.z);
+			tris.push_back({ p00, p10, p11 }); tris.push_back({ p00, p11, p01 });
+		} else {
+			auto V = [&](unsigned int i) { const float* v = &md.vertices[(size_t)i * 14]; return glm::vec3(world * glm::vec4(v[0], v[1], v[2], 1.0f)); };
+			const size_t nv = (size_t)md.GetVertexCount();
+			for (size_t i = 0; i + 2 < md.indices.size(); i += 3) {
+				if (md.indices[i] >= nv || md.indices[i + 1] >= nv || md.indices[i + 2] >= nv) continue;
+				tris.push_back({ V(md.indices[i]), V(md.indices[i + 1]), V(md.indices[i + 2]) });
+			}
+		}
+	}
+	for (const Tri& t : tris)
+		for (const glm::vec3& p : { t.a, t.b, t.c }) { lo = glm::min(lo, glm::vec2(p.x, p.z)); hi = glm::max(hi, glm::vec2(p.x, p.z)); }
+	lo -= glm::vec2(28.0f); hi += glm::vec2(28.0f);	// Room to carry the surface past its shores
+
+	// About a metre a texel, at most 2048 a side
+	const glm::vec2 ext = hi - lo;
+	const int W = std::clamp((int)std::ceil(ext.x / 1.0f), 16, 2048), H = std::clamp((int)std::ceil(ext.y / 1.0f), 16, 2048);
+	const glm::vec2 cell(ext.x / W, ext.y / H);
+	const float EMPTY = -1.0e30f;
+	std::vector<float> map((size_t)W * H, EMPTY);
+	for (const Tri& t : tris) {
+		glm::vec2 a(t.a.x, t.a.z), b(t.b.x, t.b.z), c(t.c.x, t.c.z);
+		float area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+		if (std::abs(area) < 1e-8f) continue;
+		glm::vec2 tmin = glm::min(a, glm::min(b, c)), tmax = glm::max(a, glm::max(b, c));
+		int x0 = std::max(0, (int)std::floor((tmin.x - lo.x) / cell.x)), x1 = std::min(W - 1, (int)std::floor((tmax.x - lo.x) / cell.x));
+		int z0 = std::max(0, (int)std::floor((tmin.y - lo.y) / cell.y)), z1 = std::min(H - 1, (int)std::floor((tmax.y - lo.y) / cell.y));
+		for (int z = z0; z <= z1; z++)
+			for (int x = x0; x <= x1; x++) {
+				glm::vec2 p = lo + (glm::vec2(x, z) + 0.5f) * cell;
+				float w0 = ((b.x - p.x) * (c.y - p.y) - (c.x - p.x) * (b.y - p.y)) / area;
+				float w1 = ((c.x - p.x) * (a.y - p.y) - (a.x - p.x) * (c.y - p.y)) / area;
+				float w2 = 1.0f - w0 - w1;
+				if (w0 < -1e-4f || w1 < -1e-4f || w2 < -1e-4f) continue;
+				float y = w0 * t.a.y + w1 * t.b.y + w2 * t.c.y;
+				float& m = map[(size_t)z * W + x];
+				m = std::max(m, y);
+			}
+	}
+	// The surface carried on past the shores (each ring the mean of the last): the clip is per
+	// vertex, terrain vertices are metres apart, and a clip value jumping at the shore (water's
+	// height inside, the plane's outside) cut the banks into a comb - sky through its gaps. A
+	// height that runs on smoothly puts the cut where the bank meets the water
+	// (ring by ring: only the cells next to the last ring are looked at, not the whole map each time)
+	const int EXTEND = std::max(8, (int)std::ceil(24.0f / std::min(cell.x, cell.y)));
+	std::vector<uint8_t> queued((size_t)W * H, 0);
+	std::vector<int> ring, nextRing;
+	std::vector<float> ringValue;
+	auto QueueEmptyNeighbours = [&](int index, std::vector<int>& out) {
+		const int x = index % W, z = index / W;
+		for (int zz = std::max(z - 1, 0); zz <= std::min(z + 1, H - 1); zz++)
+			for (int xx = std::max(x - 1, 0); xx <= std::min(x + 1, W - 1); xx++) {
+				const size_t i = (size_t)zz * W + xx;
+				if (map[i] > EMPTY || queued[i]) continue;
+				queued[i] = 1;
+				out.push_back((int)i);
+			}
+	};
+	for (int i = 0; i < W * H; i++) if (map[i] > EMPTY) QueueEmptyNeighbours(i, ring);
+	for (int pass = 0; pass < EXTEND && !ring.empty(); pass++) {
+		ringValue.resize(ring.size());
+		for (size_t k = 0; k < ring.size(); k++) {
+			const int x = ring[k] % W, z = ring[k] / W;
+			float sum = 0.0f; int cnt = 0;
+			for (int zz = std::max(z - 1, 0); zz <= std::min(z + 1, H - 1); zz++)
+				for (int xx = std::max(x - 1, 0); xx <= std::min(x + 1, W - 1); xx++) {
+					const float v = map[(size_t)zz * W + xx];
+					if (v > EMPTY) { sum += v; cnt++; }
+				}
+			ringValue[k] = sum / std::max(cnt, 1);
+		}
+		for (size_t k = 0; k < ring.size(); k++) map[ring[k]] = ringValue[k];
+		nextRing.clear();
+		for (int i : ring) QueueEmptyNeighbours(i, nextRing);
+		ring.swap(nextRing);
+	}
+
+	if (!waterClipMap) glGenTextures(1, &waterClipMap);
+	glBindTexture(GL_TEXTURE_2D, waterClipMap);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_R32F, W, H, 0, GL_RED, GL_FLOAT, map.data());
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	waterClipBounds = glm::vec4(lo.x, lo.y, 1.0f / ext.x, 1.0f / ext.y);
+}
+
+void SceneManager::SetWaterClipUniforms(GLuint program, bool reflectionPass) const
+{
+	GLint en = glGetUniformLocation(program, "waterReflectionClipEnabled");
+	if (en == -1) return;
+	const bool on = reflectionPass && waterClipActive && waterClipMap != 0;
+	glUniform1i(en, on ? 1 : 0);
+	if (!on) return;
+	glUniform1i(glGetUniformLocation(program, "waterReflectionClipMap"), WATER_CLIP_UNIT);
+	glUniform4fv(glGetUniformLocation(program, "waterReflectionClipBounds"), 1, glm::value_ptr(waterClipBounds));
+}
+
 void SceneManager::GetAllObjects(std::vector<GameObject*>& outList)
 {
 	outList.clear();
@@ -375,14 +664,6 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 	GLuint sceneDepthTexture, GLuint reflectionTexture, GLuint refractionTexture, glm::vec4 clipPlane, glm::mat4 shadowTransform, const GraphicsSettings* gs,
 	float customCullDistance)
 {
-	// ================================================================
-	// CPU Hi-Z readback DISABLED — no longer needed since object-level
-	// occlusion culling was removed. The GPU Hi-Z for scatter instances
-	// runs entirely on the GPU and never touches the CPU.
-	// ================================================================
-	int currentHiZW = 0;
-	int currentHiZH = 0;
-
 	// Object cost breakdown (DebugOverlay) measures the main view only: reflections and
 	// cubemap captures have no depth texture, shadow and picking passes an override shader
 	DebugOverlay* profiler = (!overrideShader && sceneDepthTexture != 0) ? DebugOverlay::GetInstance() : nullptr;
@@ -425,6 +706,7 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 			
 			GLint clipLoc = glGetUniformLocation(s->GetShaderID(), "clipPlane");
 			if (clipLoc != -1) glUniform4fv(clipLoc, 1, glm::value_ptr(clipPlane));
+			SetWaterClipUniforms(s->GetShaderID(), clipPlane != glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
 			
 			GLint depthMapLoc = glGetUniformLocation(s->GetShaderID(), "sceneDepthMap");
 			if (depthMapLoc != -1) {
@@ -464,6 +746,16 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 				glUniform1i(skyboxLoc, 2);
 			}
 
+			// Water: the camera's surroundings, for reflections screen space can't see
+			GLint cameraProbeLoc = glGetUniformLocation(s->GetShaderID(), "cameraProbe");
+			if (cameraProbeLoc != -1) {
+				GLuint probe = (renderer && !renderer->IsRenderingCubemap()) ? renderer->GetCameraProbeID() : 0;
+				glActiveTexture(GL_TEXTURE0 + 34);
+				glBindTexture(GL_TEXTURE_CUBE_MAP, probe);
+				glUniform1i(cameraProbeLoc, 34);
+				glUniform1i(glGetUniformLocation(s->GetShaderID(), "cameraProbeValid"), probe != 0 ? 1 : 0);
+			}
+
 			// Screen size is required for depth sampling via gl_FragCoord
 			GLint screenSizeLoc = glGetUniformLocation(s->GetShaderID(), "screenSize");
 			if (screenSizeLoc != -1) glUniform2f(screenSizeLoc, screenWidth > 0.0f ? screenWidth : 1920.0f, screenHeight > 0.0f ? screenHeight : 1080.0f);
@@ -476,9 +768,13 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 			if (fogSettings && dLight) s->SetAnalyticFog(*fogSettings, *dLight);
 			GLint waterDetailLoc = glGetUniformLocation(s->GetShaderID(), "waterDetail");
 			if (waterDetailLoc != -1) glUniform1f(waterDetailLoc, fogSettings ? fogSettings->waterDetail : 1.0f);
-			GLint reflHeightLoc = glGetUniformLocation(s->GetShaderID(), "waterReflectionHeight");
+			GLint waterCausticsLoc = glGetUniformLocation(s->GetShaderID(), "waterCaustics");
+			if (waterCausticsLoc != -1) glUniform1f(waterCausticsLoc, fogSettings ? fogSettings->waterCaustics : 0.0f);
+			GLint reflHeightLoc = glGetUniformLocation(s->GetShaderID(), "waterReflectionPlane");
 			if (reflHeightLoc != -1) {
-				glUniform1f(reflHeightLoc, reflectionPlaneHeight);
+				glUniform4fv(reflHeightLoc, 1, glm::value_ptr(reflectionPlane));
+				glUniformMatrix4fv(glGetUniformLocation(s->GetShaderID(), "waterReflectionViewProj"), 1, GL_FALSE, glm::value_ptr(reflectionViewProj));
+				glUniformMatrix4fv(glGetUniformLocation(s->GetShaderID(), "viewProjection"), 1, GL_FALSE, glm::value_ptr(projection * view));
 				glUniform1i(glGetUniformLocation(s->GetShaderID(), "waterReflectionValid"),
 					(reflectionTexture != 0 && reflectionDepthTexture != 0) ? 1 : 0);
 			}
@@ -504,9 +800,7 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 					// View matrix for depth calculation
 					GLint vLoc = glGetUniformLocation(s->GetShaderID(), "viewMatrix");
 					if (vLoc != -1) {
-						while(glGetError() != GL_NO_ERROR);
 						glUniformMatrix4fv(vLoc, 1, GL_FALSE, glm::value_ptr(view));
-						if (glGetError() != GL_NO_ERROR) std::cout << "[ERROR] glUniformMatrix4fv failed for viewMatrix at location: " << vLoc << "\n";
 					}
 
 					// Bind shadow maps for main pass shaders
@@ -535,13 +829,8 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 	std::vector<std::pair<GameObject*, bool>> debugCullingList;
 	bool debugShowCulling = (!overrideShader && graphicsSettings && graphicsSettings->debugShowCulling);
 	
-	// Precalculate projection constants for linearized depth comparison (used in occlusion culling)
-	float A_const = projection[2][2]; float B_const = projection[3][2];
-	float n_const = B_const / (A_const - 1.0f);
-	float f_const = (std::abs(A_const + 1.0f) > 0.0001f) ? (B_const / (A_const + 1.0f)) : 20000.0f;
-
-	// GPU-Driven Object Occlusion Culling index map (declared here so the lambda captures it)
-	std::unordered_map<GameObject*, int> objectCullIndexMap;
+	// GPU occlusion results apply to the main view only
+	const bool useObjectOcclusion = !overrideShader && sceneDepthTexture != 0 && graphicsSettings && graphicsSettings->enableOcclusionCulling && hizTexture != 0;
 
 	auto RenderQueue = [&](const std::vector<GameObject*>& queue) {
 		std::vector<Batch> localBatchList;
@@ -560,10 +849,7 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 			if (!msh && !mdl) continue;
 			// Water casts no shadow (it is translucent; its ribbons and skirts run under the banks and
 			// would print dark slabs on the ground beside them)
-			if (overrideShader && mat && mat->GetShader()) {
-				const std::string& wv = mat->GetShader()->GetVertexPath();
-				if (wv.find("water.vert") != std::string::npos || wv.find("river.vert") != std::string::npos) continue;
-			}
+			if (overrideShader && IsWaterObject(obj)) continue;
 
 			// ===== MULTI-LAYER CULLING PIPELINE =====
 			bool isCulled = false;
@@ -582,13 +868,7 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 				if (bmin.y > bmax.y) std::swap(bmin.y, bmax.y);
 				if (bmin.z > bmax.z) std::swap(bmin.z, bmax.z);
  
-				bool isWater = false;
-				if (mat && mat->GetShader()) {
-					std::string vPath = mat->GetShader()->GetVertexPath();
-					if (vPath.find("water.vert") != std::string::npos || vPath.find("river.vert") != std::string::npos) {
-						isWater = true;
-					}
-				}
+				bool isWater = IsWaterObject(obj);
  
 				bool cameraInside = (cameraPos.x >= bmin.x && cameraPos.x <= bmax.x && 
 									 cameraPos.z >= bmin.z && cameraPos.z <= bmax.z);
@@ -609,29 +889,24 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
  
 					glm::vec3 sphereCenter; float sphereRadius;
 					obj->GetWorldBoundingSphere(sphereCenter, sphereRadius);
- 
+					// Big objects stay visible further, like the instanced groups (InstancedGroup::
+					// DrawDistanceScale): a 2 km terrain chunk was cut 1 km away while its trees,
+					// river and lake (drawn further) floated over nothing. Not for shadows.
+					if (!overrideShader && customCullDistance <= 0.0f) maxDist *= glm::clamp(sphereRadius / 2.0f, 1.0f, 10.0f);
+
 					if (distSq > maxDist * maxDist) isCulled = true;
 					else if (frustum && !frustum->IsSphereVisible(sphereCenter, sphereRadius)) isCulled = true;
 					else if (frustum && !overrideShader && screenHeight > 0.0f && !Frustum::IsLargeEnough(sphereCenter, sphereRadius, 0.5f, projection, screenHeight, cameraPos)) isCulled = true;
 					else if (frustum && !frustum->IsBoxVisible(bmin, bmax)) isCulled = true;
-					// GPU-Driven Occlusion Culling (NVIDIA-style compute shader)
-					// Uses previous frame's Hi-Z results with 1-frame latency.
+					// GPU occlusion culling (object_cull.glsl), results a few frames old.
 					// CRITICAL: We must NOT apply camera-based occlusion culling during override shader passes (like shadow maps).
 					// Shadow casting objects must be rendered into the shadow map even if they are occluded from the player's view.
-					else if (frustum && !overrideShader && !isCulled && objectCullReady && graphicsSettings && graphicsSettings->enableOcclusionCulling) {
-						auto it = objectCullIndexMap.find(obj);
-						if (it != objectCullIndexMap.end()) {
-							int cullIdx = it->second;
-							if (cullIdx < (int)cpuObjectVisibility.size() && cpuObjectVisibility[cullIdx] == 0) {
-								isCulled = true;
-							}
-						}
-					}
+					else if (useObjectOcclusion && frustum && occludedObjects.count(obj)) isCulled = true;
 				}
 			}
 
-			// Reflection probe faces (90 degrees): only what the face sees
-			if (!isCulled && frustum && renderer && renderer->IsRenderingCubemap()) {
+			// Secondary views (the water's mirror, probe faces): only what they see
+			if (!isCulled && frustum && !overrideShader && sceneDepthTexture == 0) {
 				glm::vec3 fmin, fmax;
 				obj->GetWorldBounds(fmin, fmax);
 				if (!frustum->IsBoxVisible(fmin, fmax)) isCulled = true;
@@ -874,9 +1149,7 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 				glUniform1f(targetShader->GetShininessLocation(), 1.0f);
 				GLint baseColorLoc = glGetUniformLocation(targetShader->GetShaderID(), "material.baseColor");
 				if (baseColorLoc != -1) {
-					while(glGetError() != GL_NO_ERROR);
 					glUniform4f(baseColorLoc, 1.0f, 1.0f, 1.0f, 1.0f);
-					if (glGetError() != GL_NO_ERROR) std::cout << "[ERROR] glUniform4f failed for material.baseColor at location: " << baseColorLoc << "\n";
 				}
 				glUniform2f(targetShader->GetTilingLocation(), 1.0f, 1.0f);
 				glUniform2f(targetShader->GetOffsetLocation(), 0.0f, 0.0f);
@@ -933,48 +1206,39 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 		for (auto* child : obj->GetChildren()) CollectRecursive(child);
 	};
 
+	// Only start recursion from roots or objects whose parents are NOT in the scene list
+	// This ensures we catch everything exactly once regardless of how it was added.
+	std::unordered_set<GameObject*> inScene;
+	for (auto* obj : objects) if (obj->GetParent()) { inScene.insert(objects.begin(), objects.end()); break; }
 	for (auto* obj : objects) {
-		// Only start recursion from roots or objects whose parents are NOT in the scene list
-		// This ensures we catch everything exactly once regardless of how it was added.
-		bool parentInScene = false;
-		if (obj->GetParent()) {
-			// Check if parent is also in the objects list
-			for (auto* p : objects) if (p == obj->GetParent()) { parentInScene = true; break; }
-		}
-
-		if (!parentInScene) {
-			CollectRecursive(obj);
-		}
+		if (!obj->GetParent() || !inScene.count(obj->GetParent())) CollectRecursive(obj);
 	}
 
 	// ================================================================
 	// GPU-Driven Object Occlusion Culling
-	// Dispatch compute shader to test all objects against the Hi-Z pyramid.
-	// Uses previous frame's Hi-Z (already in VRAM) with 1-frame latency readback.
+	// Dispatch compute shader to test all objects against the Hi-Z pyramid of the last frame, and
+	// take the newest results the GPU has ready (never waits for them).
 	// ================================================================
 	std::vector<GameObject*> allCullObjects;
 
-	if (!overrideShader && sceneDepthTexture != 0 && graphicsSettings && graphicsSettings->enableOcclusionCulling && hizTexture != 0) {
+	const glm::vec3 cameraDir = -glm::vec3(view[0][2], view[1][2], view[2][2]);
+	if (useObjectOcclusion) {
 		// Build flat list of all objects for culling (opaque + transparent)
 		allCullObjects.reserve(opaqueObjects.size() + transparentObjects.size());
 		for (auto* obj : opaqueObjects) allCullObjects.push_back(obj);
 		for (auto* obj : transparentObjects) allCullObjects.push_back(obj);
 
-		// Build lookup map: GameObject* → index in cull list
-		for (int i = 0; i < (int)allCullObjects.size(); i++) {
-			objectCullIndexMap[allCullObjects[i]] = i;
-		}
-
-		// Dispatch compute + read back previous frame's results
-		glm::mat4 vp = projection * view;
 		if (profiler) profiler->BeginObject("[Occlusion: object cull]", 0);
-		DispatchObjectCull(vp, projection, cameraPos, (int)screenWidth, (int)screenHeight, allCullObjects);
+		CollectObjectCull(cameraPos, cameraDir);
+		DispatchObjectCull(projection, (int)screenWidth, (int)screenHeight, allCullObjects);
 		if (profiler) profiler->EndObject();
 	}
 
-	// 1. Render all opaque objects normally (writes depth). The Hi-Z pyramid is built from
-	// this depth plus the first instanced phase, below.
-	RenderQueue(opaqueObjects);
+	// 1. Opaque objects (they write depth). In the colour views they are drawn after the instanced
+	// groups' first phase, below: the terrain, layers of textures deep, then only shades the pixels
+	// the trees and the grass leave free. The Hi-Z pyramid is built from both.
+	const bool drawsGroups = !overrideShader && !instancedGroups.empty() && cullShader && instancedRenderShader;
+	if (!drawsGroups) RenderQueue(opaqueObjects);
 
 	// ================================================================
 	// GPU-Driven Instanced Groups (grass, foliage, rocks, etc.)
@@ -988,24 +1252,37 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 	// which uses a dedicated instanced shadow vertex shader.
 	// We skip instanced groups here when overrideShader is set (shadow/picking pass).
 	// ================================================================
-	if (!overrideShader && !instancedGroups.empty() && cullShader && instancedRenderShader) {
+	if (drawsGroups) {
+		GLint polygonMode[2] = { GL_FILL, GL_FILL };
+		glGetIntegerv(GL_POLYGON_MODE, polygonMode);
+
 		// Sanitize GL state before GPU-driven instanced rendering.
 		// Previous passes (opaque objects, texture layers, Hi-Z compute) may leave
 		// stale state that causes intermittent rendering glitches (hollow/dark meshes)
 		// especially on AMD drivers.
-		glDepthMask(GL_TRUE);
-		glEnable(GL_DEPTH_TEST);
-		glDepthFunc(GL_LESS);
-		glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		auto InstancedState = [&]() {
+			glDepthMask(GL_TRUE);
+			glEnable(GL_DEPTH_TEST);
+			glDepthFunc(GL_LESS);
+			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+			glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-		// Unbind any stale VAO/VBO state from previous draw calls
-		glBindVertexArray(0);
-		glBindBuffer(GL_ARRAY_BUFFER, 0);
+			// Unbind any stale VAO/VBO state from previous draw calls
+			glBindVertexArray(0);
+			glBindBuffer(GL_ARRAY_BUFFER, 0);
 
-		// Disable face culling for instanced foliage — grass blades, flowers, etc.
-		// are thin double-sided geometry that must be visible from both sides.
-		glDisable(GL_CULL_FACE);
+			// Disable face culling for instanced foliage — grass blades, flowers, etc.
+			// are thin double-sided geometry that must be visible from both sides.
+			glDisable(GL_CULL_FACE);
+		};
+		auto DrawOpaqueObjects = [&]() {
+			glEnable(GL_CULL_FACE);
+			glPolygonMode(GL_FRONT_AND_BACK, polygonMode[0]); // Wireframe view
+			lastShaderID = 0; // The groups bound their own programs
+			RenderQueue(opaqueObjects);
+			InstancedState();
+		};
+		InstancedState();
 
 		// Determine if we can do two-phase occlusion culling:
 		// Need a valid depth texture + occlusion culling enabled in settings
@@ -1030,9 +1307,7 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 					
 					GLint vLoc = glGetUniformLocation(sid, "viewMatrix");
 					if (vLoc != -1) {
-						while(glGetError() != GL_NO_ERROR);
 						glUniformMatrix4fv(vLoc, 1, GL_FALSE, glm::value_ptr(view));
-						if (glGetError() != GL_NO_ERROR) std::cout << "[ERROR] glUniformMatrix4fv failed for viewMatrix at location: " << vLoc << "\n";
 					}
 					
 					dLight->GetShadowMap()->Read(GL_TEXTURE3);
@@ -1046,10 +1321,9 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 
 				GLint clipLoc = glGetUniformLocation(sid, "clipPlane");
 				if (clipLoc != -1) {
-					while(glGetError() != GL_NO_ERROR);
 					glUniform4fv(clipLoc, 1, glm::value_ptr(clipPlane));
-					if (glGetError() != GL_NO_ERROR) std::cout << "[ERROR] glUniform4fv failed for clipPlane at location: " << clipLoc << "\n";
 				}
+				SetWaterClipUniforms(sid, clipPlane != glm::vec4(0.0f, 0.0f, 0.0f, 1.0f));
 
 				GLint depthMapLoc = glGetUniformLocation(sid, "sceneDepthMap");
 				if (depthMapLoc != -1) {
@@ -1113,11 +1387,14 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 			secondaryView ? 0.5f : 1.0f, secondaryView ? 0.3f : 1.0f);
 		pass.screenSize = glm::vec2(screenWidth, screenHeight);
 		if (secondaryView) {
-			// Seen from below the water nothing is occluded (no Hi-Z, the terrain is back-facing):
-			// keep it to the surroundings, the fog and the ripples hide the rest
-			pass.maxDrawDistance = std::min(pass.maxDrawDistance, 400.0f);
-			pass.sizeScaledDistance = false;
-			pass.detailMaxDistance = 60.0f;
+			// The surroundings are captured for soft reflections: the near ones are enough. The water's
+			// mirror shows all the camera sees: the trees of a far bank are impostors, cheap ones, and
+			// a mirror that ends before the bank does shows the sky between those it still has
+			if (renderer && renderer->IsRenderingCubemap()) {
+				pass.maxDrawDistance = std::min(pass.maxDrawDistance, 400.0f);
+				pass.sizeScaledDistance = false;
+			}
+			pass.detailMaxDistance = 140.0f;	// Grass on the far bank: without it the mirror looked through the bank
 		}
 
 		auto DrawAllGroups = [&]() {
@@ -1148,6 +1425,7 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 			// ================================================================
 			pass.phase = 0;
 			DrawAllGroups();
+			DrawOpaqueObjects();
 
 			glMemoryBarrier(GL_FRAMEBUFFER_BARRIER_BIT);
 			if (profiler) profiler->BeginObject("[Occlusion: Hi-Z build]", 0);
@@ -1160,9 +1438,11 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 			DrawAllGroups();
 		} else {
 			DrawAllGroups();
+			DrawOpaqueObjects();
 		}
 
 		glEnable(GL_CULL_FACE);
+		glPolygonMode(GL_FRONT_AND_BACK, polygonMode[0]);
 	}
 
 	lastShaderID = 0; // The instanced pass bound its own programs
@@ -1174,12 +1454,6 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, (GLsizei)screenWidth, (GLsizei)screenHeight);
 		if (profiler) profiler->EndObject();
 	}
-
-	auto IsWaterObject = [](GameObject* obj) {
-		Material* m = obj->GetMaterial();
-		std::string vPath = (m && m->GetShader()) ? m->GetShader()->GetVertexPath() : "";
-		return vPath.find("water.vert") != std::string::npos || vPath.find("river.vert") != std::string::npos;
-	};
 
 	// 1.6 Water foam map: foam where objects cross the water surface + their wakes downstream.
 	// Main view only (the reflection pass clips the scene and does not draw the water).
@@ -1250,7 +1524,30 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 				return !(m && m->GetShader() && m->GetShader()->GetVertexPath().find("river.vert") != std::string::npos);
 			});
 			glDepthMask(GL_TRUE);
+			// Did any of it show? Read a few frames later: the planar mirror is skipped while none does
+			const bool query = sceneDepthTexture > 0 && !(renderer && renderer->IsRenderingCubemap());
+			if (query) {
+				if (!waterQueries[0]) glGenQueries(4, waterQueries);
+				for (int k = 0; k < 4; k++) {	// Oldest first
+					const int q = (waterQueryNext + k) % 4;
+					if (!waterQueryPending[q]) continue;
+					GLint ready = 0;
+					glGetQueryObjectiv(waterQueries[q], GL_QUERY_RESULT_AVAILABLE, &ready);
+					if (!ready) continue;
+					GLuint any = 0;
+					glGetQueryObjectuiv(waterQueries[q], GL_QUERY_RESULT, &any);
+					waterQueryPending[q] = false;
+					waterHiddenFrames = any ? 0 : std::min(waterHiddenFrames + 1, 1 << 20);
+				}
+			}
+			const bool queryThis = query && !waterQueryPending[waterQueryNext];
+			if (queryThis) glBeginQuery(GL_ANY_SAMPLES_PASSED, waterQueries[waterQueryNext]);
 			RenderQueue(waterObjects);
+			if (queryThis) {
+				glEndQuery(GL_ANY_SAMPLES_PASSED);
+				waterQueryPending[waterQueryNext] = true;
+				waterQueryNext = (waterQueryNext + 1) % 4;
+			}
 
 			sceneDepthReadTexture = sceneDepthTexture;
 			lastShaderID = 0;
@@ -1469,7 +1766,8 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 	
 	if (!overrideShader && sceneDepthTexture != 0) {
 		prevViewProj = projection * view;
-		glFlush(); // Ensure GPU commands are issued so the Hi-Z readback starts ASAP
+		prevCameraPos = cameraPos;
+		prevCameraDir = cameraDir;
 	}
 }
 
@@ -1498,7 +1796,10 @@ void SceneManager::Clear()
 	for (auto* light : lightsToDelete) delete light;
 
 	ClearInstancedGroups();
-	
+	waterSurfaces.clear();
+	occludedObjects.clear();
+	for (ObjectCullSlot& slot : objectCullSlots) slot.tested.clear();	// They point to deleted objects
+
 	selectedObjectIndices.clear();
 	selectedLightIndices.clear();
 	ClearGraphs();
@@ -1652,6 +1953,18 @@ void SceneManager::RemoveInstancedGroup(const std::string& name)
 			return;
 		}
 	}
+}
+
+InstancedGroup* SceneManager::TakeInstancedGroup(const std::string& name)
+{
+	for (auto it = instancedGroups.begin(); it != instancedGroups.end(); ++it) {
+		if ((*it)->GetName() == name) {
+			InstancedGroup* g = *it;
+			instancedGroups.erase(it);
+			return g;
+		}
+	}
+	return nullptr;
 }
 
 void SceneManager::ClearInstancedGroups()
@@ -3308,59 +3621,47 @@ void SceneManager::GenerateHiZMap(int screenWidth, int screenHeight, GLuint scen
 		currentHeight = nextHeight;
 	}
 
-	// ================================================================
-	// 5. CPU Readback using PBO (1-frame latency)
-	// ================================================================
-	int targetMip = 0;
-	int mipW = hizWidth;
-	int mipH = hizHeight;
-	while (mipW > 512 && targetMip < hizMipCount - 1) {
-		mipW /= 2;
-		mipH /= 2;
-		targetMip++;
-	}
-	cpuHiZWidth = std::max(1, mipW);
-	cpuHiZHeight = std::max(1, mipH);
-	int numPixels = cpuHiZWidth * cpuHiZHeight;
-	int bufferSize = numPixels * sizeof(float);
-
-	// Ensure PBOs are allocated with enough space (up to 512x512 to be safe)
-	if (hizPBO[0] == 0) {
-		glGenBuffers(2, hizPBO);
-		glBindBuffer(GL_PIXEL_PACK_BUFFER, hizPBO[0]);
-		glBufferData(GL_PIXEL_PACK_BUFFER, 512 * 512 * sizeof(float), nullptr, GL_DYNAMIC_READ);
-		glBindBuffer(GL_PIXEL_PACK_BUFFER, hizPBO[1]);
-		glBufferData(GL_PIXEL_PACK_BUFFER, 512 * 512 * sizeof(float), nullptr, GL_DYNAMIC_READ);
-		glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-	}
-
-	int nextPBO = currentPBO;
-
-	// Issue read command for current frame into nextPBO
-	glBindBuffer(GL_PIXEL_PACK_BUFFER, hizPBO[nextPBO]);
-	glBindTexture(GL_TEXTURE_2D, hizTexture);
-	glGetTexImage(GL_TEXTURE_2D, targetMip, GL_RED, GL_FLOAT, 0);
-	glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-
-	// Swap PBO index for the next frame
-	currentPBO = (currentPBO + 1) % 2;
-
 	// Clean up: unbind compute shader so it doesn't leak into subsequent render passes
 	glUseProgram(0);
 }
 
 // =====================================================================
-// GPU-Driven Object Occlusion Culling (NVIDIA-style)
-// Dispatches a compute shader that tests each object's AABB against
-// the Hi-Z depth pyramid. Results are written to a small SSBO and
-// read back with 1-frame latency using double buffering.
+// GPU-Driven Object Occlusion Culling
+// A compute shader tests every object's box against the Hi-Z pyramid of the last frame, from the
+// camera that drew it. The results come back a few frames later through mapped buffers; reading
+// them never waits for the GPU (glGetBufferSubData did, for the whole frame it had not drawn yet).
 // =====================================================================
-void SceneManager::DispatchObjectCull(const glm::mat4& viewProj, const glm::mat4& projection, const glm::vec3& cameraPos,
-	int screenWidth, int screenHeight, const std::vector<GameObject*>& cullList)
+void SceneManager::CollectObjectCull(const glm::vec3& cameraPos, const glm::vec3& cameraDir)
 {
-	if (hizTexture == 0 || cullList.empty() || screenWidth <= 0 || screenHeight <= 0) return;
+	occludedObjects.clear();
+	ObjectCullSlot* newest = nullptr;
+	for (ObjectCullSlot& slot : objectCullSlots) {
+		if (!slot.frame) continue;
+		if (slot.fence) {
+			const GLenum state = glClientWaitSync(slot.fence, 0, 0);
+			if (state != GL_ALREADY_SIGNALED && state != GL_CONDITION_SATISFIED) continue;
+			glDeleteSync(slot.fence);
+			slot.fence = nullptr;
+		}
+		if (!newest || slot.frame > newest->frame) newest = &slot;
+	}
+	if (!newest || objectCullFrame - newest->frame > 8) return;
+	// The view has moved on since: past what the boxes were grown by nothing is known (drawn), and
+	// what the screen's edge cut off then may be in sight now
+	if (glm::length(cameraPos - newest->cameraPos) > OBJECT_CULL_MARGIN) return;
+	const bool turned = glm::dot(cameraDir, newest->cameraDir) < 0.99985f;	// About a degree
+	for (size_t i = 0; i < newest->tested.size(); i++) {
+		const uint32_t r = newest->results[i];
+		if (r == 0 || (r == 2 && !turned)) occludedObjects.insert(newest->tested[i]);
+	}
+}
 
-	// 1. Initialize shader on first use
+void SceneManager::DispatchObjectCull(const glm::mat4& projection, int screenWidth, int screenHeight, const std::vector<GameObject*>& cullList)
+{
+	objectCullFrame++;
+	if (hizTexture == 0 || cullList.empty() || screenWidth <= 0 || screenHeight <= 0) return;
+	if (hizWidth != screenWidth || hizHeight != screenHeight) return;	// Just resized: the pyramid is of the old view
+
 	if (!objectCullShader) {
 		objectCullShader = new Shader();
 		objectCullShader->CreateComputeShader("Assets/Shaders/object_cull.glsl");
@@ -3372,100 +3673,66 @@ void SceneManager::DispatchObjectCull(const glm::mat4& viewProj, const glm::mat4
 		}
 	}
 
-	int objCount = (int)cullList.size();
+	// The oldest slot the GPU is done with; all in flight: no test this frame
+	ObjectCullSlot* slot = nullptr;
+	for (ObjectCullSlot& s : objectCullSlots) if (!s.fence && (!slot || s.frame < slot->frame)) slot = &s;
+	if (!slot) return;
 
-	// 2. Allocate/resize SSBOs if needed
-	int boundsSize = objCount * (int)sizeof(float) * 8; // 2x vec4 per object
-	int visSize = objCount * (int)sizeof(uint32_t);
-
-	if (objectBoundsSSBO == 0) {
-		glGenBuffers(1, &objectBoundsSSBO);
+	const size_t objCount = cullList.size();
+	if (slot->capacity < objCount) {
+		if (slot->buffer) glDeleteBuffers(1, &slot->buffer);
+		slot->capacity = objCount + objCount / 2 + 64;
+		const GLbitfield flags = GL_MAP_READ_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+		glGenBuffers(1, &slot->buffer);
+		glBindBuffer(GL_SHADER_STORAGE_BUFFER, slot->buffer);
+		glBufferStorage(GL_SHADER_STORAGE_BUFFER, slot->capacity * sizeof(uint32_t), nullptr, flags | GL_CLIENT_STORAGE_BIT);
+		slot->results = (const uint32_t*)glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, slot->capacity * sizeof(uint32_t), flags);
+		if (!slot->results) { glDeleteBuffers(1, &slot->buffer); slot->buffer = 0; slot->capacity = 0; slot->frame = 0; return; }
 	}
 
-	// Resize bounds SSBO (streamed every frame)
-	glBindBuffer(GL_SHADER_STORAGE_BUFFER, objectBoundsSSBO);
-	glBufferData(GL_SHADER_STORAGE_BUFFER, boundsSize, nullptr, GL_DYNAMIC_DRAW);
-
-	// Allocate double-buffered visibility SSBOs on first use or resize
-	bool bufferResized = false;
-	for (int i = 0; i < 2; i++) {
-		if (objectVisibilitySSBO[i] == 0) {
-			glGenBuffers(1, &objectVisibilitySSBO[i]);
-			glBindBuffer(GL_SHADER_STORAGE_BUFFER, objectVisibilitySSBO[i]);
-			glBufferData(GL_SHADER_STORAGE_BUFFER, visSize, nullptr, GL_DYNAMIC_READ);
-			bufferResized = true;
-		} else if (objCount != lastObjectCullCount) {
-			glBindBuffer(GL_SHADER_STORAGE_BUFFER, objectVisibilitySSBO[i]);
-			glBufferData(GL_SHADER_STORAGE_BUFFER, visSize, nullptr, GL_DYNAMIC_READ);
-			bufferResized = true;
-		}
-	}
-
-	// 3. Read back PREVIOUS frame's results (1-frame latency, zero stall)
-	int readIdx = 1 - objectCullWriteIdx;
-	if (objectCullReady && lastObjectCullCount > 0 && !bufferResized) {
-		cpuObjectVisibility.resize(lastObjectCullCount);
-		glBindBuffer(GL_SHADER_STORAGE_BUFFER, objectVisibilitySSBO[readIdx]);
-		glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, lastObjectCullCount * sizeof(uint32_t), cpuObjectVisibility.data());
-	} else if (bufferResized) {
-		cpuObjectVisibility.assign(objCount, 1);
-	}
-
-	// 4. Upload current frame's object AABBs
-	struct GPUBounds { float bmin[4]; float bmax[4]; };
-	std::vector<GPUBounds> boundsData(objCount);
-
-	for (int i = 0; i < objCount; i++) {
+	// The objects' boxes, grown by how far the camera may move before the results are used
+	struct GPUBounds { glm::vec4 bmin, bmax; };
+	static std::vector<GPUBounds> boundsData;
+	boundsData.resize(objCount);
+	for (size_t i = 0; i < objCount; i++) {
 		glm::vec3 bmin, bmax;
 		cullList[i]->GetWorldBounds(bmin, bmax);
-		boundsData[i].bmin[0] = bmin.x; boundsData[i].bmin[1] = bmin.y; boundsData[i].bmin[2] = bmin.z; boundsData[i].bmin[3] = 0.0f;
-		boundsData[i].bmax[0] = bmax.x; boundsData[i].bmax[1] = bmax.y; boundsData[i].bmax[2] = bmax.z; boundsData[i].bmax[3] = 0.0f;
+		boundsData[i] = { glm::vec4(bmin - OBJECT_CULL_MARGIN, 0.0f), glm::vec4(bmax + OBJECT_CULL_MARGIN, 0.0f) };
 	}
-
+	if (objectBoundsSSBO == 0) glGenBuffers(1, &objectBoundsSSBO);
 	glBindBuffer(GL_SHADER_STORAGE_BUFFER, objectBoundsSSBO);
-	glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, boundsSize, boundsData.data());
+	glBufferData(GL_SHADER_STORAGE_BUFFER, objCount * sizeof(GPUBounds), boundsData.data(), GL_STREAM_DRAW);
 
-	// 5. Dispatch compute shader
 	objectCullShader->UseShader();
 	GLuint sid = objectCullShader->GetShaderID();
-
 	glUniform1ui(glGetUniformLocation(sid, "objectCount"), (GLuint)objCount);
-	glUniformMatrix4fv(glGetUniformLocation(sid, "viewProjTM"), 1, GL_FALSE, glm::value_ptr(viewProj));
+	glUniformMatrix4fv(glGetUniformLocation(sid, "viewProjTM"), 1, GL_FALSE, glm::value_ptr(prevViewProj));
 	glUniform2f(glGetUniformLocation(sid, "viewSize"), (float)screenWidth, (float)screenHeight);
-	glUniform1f(glGetUniformLocation(sid, "viewCullThreshold"), 1.0f);
-
-	// Extract near/far planes from projection matrix for linearized depth comparison
+	// Near/far planes from the projection matrix for the linearized depth comparison
 	float A = projection[2][2];
 	float B = projection[3][2];
 	float nearP = B / (A - 1.0f);
 	float farP  = (std::abs(A + 1.0f) > 0.0001f) ? (B / (A + 1.0f)) : 20000.0f;
 	glUniform1f(glGetUniformLocation(sid, "nearPlane"), nearP);
 	glUniform1f(glGetUniformLocation(sid, "farPlane"), farP);
-
-	// Bind Hi-Z texture
 	glActiveTexture(GL_TEXTURE0);
 	glBindTexture(GL_TEXTURE_2D, hizTexture);
 	glUniform1i(glGetUniformLocation(sid, "depthTex"), 0);
-
-	// Bind SSBOs
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, objectBoundsSSBO);
-	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, objectVisibilitySSBO[objectCullWriteIdx]);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, slot->buffer);
+	glDispatchCompute((GLuint)(objCount + 63) / 64, 1, 1);
+	glMemoryBarrier(GL_CLIENT_MAPPED_BUFFER_BARRIER_BIT);
 
-	// Dispatch
-	GLuint numGroups = (objCount + 63) / 64;
-	glDispatchCompute(numGroups, 1, 1);
-	glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-	// Cleanup: unbind SSBOs and deactivate compute shader to prevent
-	// interference with subsequent rendering passes
+	// Unbind so later passes do not write into them
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, 0);
 	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, 0);
 	glUseProgram(0);
 
-	// 6. Update state for next frame
-	lastObjectCullCount = objCount;
-	objectCullWriteIdx = 1 - objectCullWriteIdx;
-	objectCullReady = true;
+	slot->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+	slot->tested = cullList;
+	slot->cameraPos = prevCameraPos;
+	slot->cameraDir = prevCameraDir;
+	slot->frame = objectCullFrame;
 }
 
 void SceneManager::GenerateHiZDebug(float nearPlane, float farPlane)

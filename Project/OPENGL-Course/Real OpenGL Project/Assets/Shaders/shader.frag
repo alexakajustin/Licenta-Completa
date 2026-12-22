@@ -204,6 +204,7 @@ struct TextureLayerData {
 	int hasNormalMap;       ///< True if this layer has a normal map.
 	int hasDisplacementMap; ///< True if this layer has a displacement map.
 	float displacementScale; ///< Displacement scaling factor.
+	int breakRepetition;     ///< True to hide the texture's repetition (LayerPatch).
 };
 
 uniform int textureLayerCount; ///< Count of active texture blending layers.
@@ -273,7 +274,9 @@ vec3 GetTriplanarWeights(vec3 normal)
     // Sharpen the blend transitions
     weights = pow(weights, vec3(4.0)); 
     weights /= (weights.x + weights.y + weights.z);
-    return weights;
+    // Projections below 1% are left out (flat ground: one projection instead of three)
+    weights = max(weights - 0.01, 0.0);
+    return weights / (weights.x + weights.y + weights.z);
 }
 
 // Samples a diffuse texture using triplanar projection
@@ -541,37 +544,14 @@ float SunOccluderThickness()
 	return thickness * 0.25;
 }
 
-// Every scattered instance its own shade: a forest of clones reads as fake at a glance. The
-// instance is told apart by its basis (each has its own random rotation and scale: no extra data
-// per instance). Leaves: brightness and saturation per tree, and patches tens of metres across
-// where the foliage is drier (olive, yellowed) or lusher - the way stands of trees differ in age,
-// soil and water. Bark, rocks, logs: brightness and a warmer or cooler cast.
-float ShadeHash(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
-float ShadeNoise(vec2 p)
-{
-	vec2 i = floor(p), f = fract(p);
-	f = f * f * (3.0 - 2.0 * f);
-	return mix(mix(ShadeHash(vec3(i, 0.0)), ShadeHash(vec3(i + vec2(1, 0), 0.0)), f.x),
-	           mix(ShadeHash(vec3(i + vec2(0, 1), 0.0)), ShadeHash(vec3(i + vec2(1, 1), 0.0)), f.x), f.y);
-}
+#include "foliage_shade.glsl"    // Every instance its own shade, leaves that turn in autumn
+
 vec3 InstanceShade(vec3 colour)
 {
-	vec3 key = ObjectBasis[0] * 3.1 + ObjectBasis[2] * 1.7 + ObjectBasis[1] * 0.9;
-	float a = ShadeHash(key), b = ShadeHash(key + 17.3), c = ShadeHash(key + 41.9);
-	float lum = dot(colour, vec3(0.2126, 0.7152, 0.0722));
-	if (isFoliage == 1) {
-		float patches = ShadeNoise(FragPos.xz / 45.0) * 0.7 + ShadeNoise(FragPos.xz / 13.0 + 5.3) * 0.3;
-		float dry = clamp(smoothstep(0.45, 0.85, patches) * 0.8 + (a - 0.5) * 0.5, 0.0, 1.0);
-		vec3 dried = lum * vec3(1.25, 1.05, 0.55);                 // Olive / yellowed
-		colour = mix(colour, dried, dry * 0.55);
-		float saturation = 0.8 + 0.4 * b;
-		colour = mix(vec3(dot(colour, vec3(0.2126, 0.7152, 0.0722))), colour, saturation);
-		colour *= 0.82 + 0.36 * c;
-	} else {
-		colour *= 0.86 + 0.28 * a;
-		colour *= mix(vec3(1.04, 1.0, 0.95), vec3(0.96, 1.0, 1.05), b); // Warmer or cooler
-	}
-	return colour;
+	vec3 key = InstanceKey(ObjectBasis);
+	if (isFoliage == 0) return ShadeSolid(colour, key);
+	float outer = foliageRadius > 0.0 ? CrownOuter(LocalPos, foliageCentre, foliageExtent) : 0.6;
+	return ShadeLeaves(colour, key, FragPos, outer);
 }
 
 float CalcOmniShadowFactor(PointLight light, int shadowIndex, float currentDepth)
@@ -645,50 +625,13 @@ vec3 CalcLightByDirection(Light light, vec3 direction, float shadowFactor, vec3 
 
 	if (isFoliage == 1)
 	{
-		// Leaves: lit as the volume of the crown, light passing through it.
-		//  - Crown normals: each leaf card's own normal is noise at a distance (every crown a
-		//    speckle of light and dark cards); the leaves of a crown face out from its centre, so
-		//    the crown is shaded like the soft volume it reads as (the card normal keeps a share).
-		//  - Depth in the crown: leaves deep inside see little sky, those on the shell and on top
-		//    see it all (crown's box in mesh space, foliageCentre / foliageExtent).
-		//  - Translucency: sunlight passes through a few layers of leaves, losing itself with the
-		//    depth of crown it crosses (the shadow map tells how much stands between leaf and sun),
-		//    scattered mostly forward: a crown against the sun glows at its rim, dark inside.
-		vec3 L = normalize(-direction);
-		vec3 V = normalize(eyePosition - FragPos);
-		vec3 N = effectiveNormal;
-		float occlusion = 1.0;
-		float crownDepth = 0.0; // 0 on the crown's shell, 1 at its centre
-		if (foliageRadius > 0.0) {
-			vec3 local = (LocalPos - foliageCentre) / max(foliageExtent, vec3(1e-3));
-			float r = length(local);
-			crownDepth = 1.0 - smoothstep(0.35, 1.0, r);
-			vec3 crownNormal = normalize(ObjectBasis * (local / max(foliageExtent, vec3(1e-3))));
-			N = normalize(mix(effectiveNormal, crownNormal, 0.65));
-			// Sky light reaching the leaf: less deep inside, less on the underside
-			occlusion = mix(0.3, 1.0, 1.0 - crownDepth) * mix(0.6, 1.0, crownNormal.y * 0.5 + 0.5);
-		}
-		// Slow brightness variation across the canopy so a crown is not one flat colour
-		vec3 q = FragPos * 0.35;
-		occlusion *= 0.88 + 0.12 * sin(q.x + 1.7 * sin(q.z)) * sin(q.z * 1.3 + q.y * 0.7);
-
-		vec3 sun = light.colour * light.diffuseIntensity;
-		// Front: wrapped diffuse on the crown normal, in the shadows as the rest of the scene
-		float wrapped = max((dot(N, L) + 0.4) / 1.4, 0.0);
-		vec3 front = sun * wrapped * (1.0 - shadowFactor) * mix(0.75, 1.0, 1.0 - crownDepth);
-		// Through: Beer-Lambert over the crown crossed (about 1.5 m of leaves halves it), a
-		// diffuse share plus a forward lobe toward the sun; clouds dim it too
-		float crossed = SunOccluderThickness();
-		float through = exp(-crossed / 1.5);
-		float VdotL = max(dot(V, -L), 0.0);
-		float phase = 0.25 + 1.6 * pow(VdotL, 6.0);
-		vec3 transmitColor = baseColor * vec3(0.9, 1.5, 0.55); // Chlorophyll passes mostly green and yellow
-		vec3 transmitted = transmitColor * sun * through * phase * CloudShadow(FragPos) * 0.55;
-
-		vec3 skyAmbient = ambientColour * vec3(0.9, 1.0, 1.1);
-		diffuseAmbient = baseColor * (skyAmbient * occlusion + front) + transmitted;
+		// The light in a crown of leaves (foliage_shade.glsl)
+		Crown crown = Crown(effectiveNormal, 0.0, 1.0);
+		if (foliageRadius > 0.0) crown = CrownAt(LocalPos, foliageCentre, foliageExtent, ObjectBasis, effectiveNormal, FragPos);
+		diffuseAmbient = CrownLight(baseColor, crown, ambientColour, light.colour * light.diffuseIntensity, normalize(-direction),
+			normalize(eyePosition - FragPos), shadowFactor, SunOccluderThickness(), CloudShadow(FragPos), FragPos);
 		// The waxy cuticle: a soft sheen, dulled inside the crown
-		finalSpecular *= 0.35 * (1.0 - crownDepth * 0.8);
+		finalSpecular *= 0.35 * (1.0 - crown.depth * 0.8);
 	}
 
 	return diffuseAmbient + finalSpecular;
@@ -776,6 +719,83 @@ vec3 CalcSpotLights(vec3 baseColor)
 
 
 
+float PatchHash(vec2 c)
+{
+	vec3 p = fract(vec3(c.xyx) * 0.1031);
+	p += dot(p, p.yzx + 33.33);
+	return fract((p.x + p.y) * p.z);
+}
+
+float PatchNoise(vec2 p)
+{
+	vec2 i = floor(p), f = p - i;
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(mix(PatchHash(i), PatchHash(i + vec2(1.0, 0.0)), f.x),
+	           mix(PatchHash(i + vec2(0.0, 1.0)), PatchHash(i + vec2(1.0, 1.0)), f.x), f.y);
+}
+
+/// Ground textures repeat every few metres and the eye finds the grid at once. The surface is
+/// split into patches with noisy borders, each showing the texture from another place and turned
+/// another way (after Quilez, "Texture repetition", technique 3). At a border every pixel picks one side (its
+/// threshold moves each frame, TAA averages them): one fetch everywhere, so it costs nothing.
+/// Gives the patch's turn; the UVs become turn * uv + shift (their derivatives and directions
+/// along them turn too, normals read there turn back).
+mat2 LayerPatch(int i, inout vec2 uv, inout vec2 dx, inout vec2 dy)
+{
+	if (layerData[i].breakRepetition == 0) return mat2(1.0);
+	float k = PatchNoise(uv * 0.43 + 7.7 * float(i)) * 5.0;
+	float dither = DitherThreshold(fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))));
+	float patchId = floor(k) + step(mix(0.38, 0.62, dither), fract(k));
+	float angle = 6.2831853 * PatchHash(vec2(patchId, 29.0 + float(i)));
+	float co = cos(angle), si = sin(angle);
+	mat2 turn = mat2(co, si, -si, co);
+	uv = turn * uv + vec2(PatchHash(vec2(patchId, 3.0 + float(i))), PatchHash(vec2(patchId, 11.0 + float(i))));
+	dx = turn * dx;
+	dy = turn * dy;
+	return turn;
+}
+
+/// Broad stains, dry and damp ground: a slow change of brightness and warmth over tens of metres
+vec3 GroundVariation(vec2 xz)
+{
+	float n = PatchNoise(xz / 47.0) * 0.55 + PatchNoise(xz / 13.0 + 31.0) * 0.3 + PatchNoise(xz / 190.0 + 77.0) * 0.5 - 0.675;
+	return vec3(1.0) + n * vec3(0.34, 0.27, 0.16);
+}
+
+/// How much layer i shows at this point (its height / slope ranges, mask and opacity)
+float LayerWeight(int i, float slope)
+{
+	float weight = 1.0;
+
+	if (layerData[i].blendMode == 1) {
+		// Height: hard cutoff at heightMin. heightMax adds optional transition width.
+		float range = max(layerData[i].heightMax - layerData[i].heightMin, 0.01);
+		weight = clamp((LocalPos.y - layerData[i].heightMin) / range, 0.0, 1.0);
+	}
+	else if (layerData[i].blendMode == 2) {
+		// Slope: hard cutoff at slopeMin with optional transition
+		float range = max(layerData[i].slopeMax - layerData[i].slopeMin, 0.001);
+		weight = clamp((slope - layerData[i].slopeMin) / range, 0.0, 1.0);
+	}
+	else if (layerData[i].blendMode == 3) {
+		// Height + Slope combined: both hard cutoffs
+		float hRange = max(layerData[i].heightMax - layerData[i].heightMin, 0.01);
+		float hWeight = clamp((LocalPos.y - layerData[i].heightMin) / hRange, 0.0, 1.0);
+		float sRange = max(layerData[i].slopeMax - layerData[i].slopeMin, 0.001);
+		float sWeight = clamp((slope - layerData[i].slopeMin) / sRange, 0.0, 1.0);
+		weight = hWeight * sWeight;
+	}
+
+	if (layerData[i].invert == 1) {
+		weight = 1.0 - weight;
+	}
+
+	if ((layerMaskBits & (1 << i)) != 0) weight *= LayerMask(i); // Where the node graph lets it show
+	weight *= layerData[i].opacity; // Removed layerSample.a dependency for triplanar simplicity
+	weight = clamp(weight, 0.0, 1.0);
+	return weight;
+}
+
 // ========== Texture Layer Blending ==========
 // Computes blended diffuse color AND blended normal from all active layers.
 // Sets gBlendedNormal/gUseBlendedNormal before lighting runs.
@@ -809,8 +829,24 @@ void CalcLayeredSurface(out vec3 outColor)
 	float totalWeight = 0.0;
 	float blendedHeight = 0.5; // Height of the surface built so far, for height-based blending
 
-	for (int i = 0; i < textureLayerCount && i < MAX_TEXTURE_LAYERS; i++)
+	// Weights first: what does not show costs nothing, neither the layers without weight here nor
+	// the ones a full layer above covers (mesh-UV layers may still cut holes: they stay)
+	int layerCount = min(textureLayerCount, MAX_TEXTURE_LAYERS);
+	float weights[MAX_TEXTURE_LAYERS];
+	int covered = 0;
+	for (int i = 0; i < layerCount; i++) {
+		weights[i] = LayerWeight(i, slope);
+		if (weights[i] >= 1.0) covered = i;
+	}
+	// Derivatives outside of any branch
+	vec3 triDx = dFdx(triPos), triDy = dFdy(triPos);
+	vec2 texDx = dFdx(TexCoord), texDy = dFdy(TexCoord);
+	vec3 dPdx = dFdx(FragPos), dPdy = dFdy(FragPos);
+
+	for (int i = 0; i < layerCount; i++)
 	{
+		float weight = weights[i];
+		if (weight <= 0.0 || (i < covered && layerData[i].blendMode != 0)) continue;
 		vec4 layerSample;
         vec3 layerWorldNorm = geometryNormal;
         float layerHeight = 0.5;
@@ -819,14 +855,15 @@ void CalcLayeredSurface(out vec3 outColor)
 		if (layerData[i].blendMode == 0) {
 			// Normal mode: use mesh UVs (2D)
 			vec2 layerUV = TexCoord * tiling;
-			vec2 duv_dx = dFdx(layerUV); vec2 duv_dy = dFdy(layerUV);
+			vec2 duv_dx = texDx * tiling; vec2 duv_dy = texDy * tiling;
+			mat2 turn = LayerPatch(i, layerUV, duv_dx, duv_dy);
 			// World meters per UV unit, from the screen-space derivatives of position vs UV
-			vec3 dPdx = dFdx(FragPos); vec3 dPdy = dFdy(FragPos);
 			float uvWorldSize = sqrt((dot(dPdx, dPdx) + dot(dPdy, dPdy)) / max(dot(duv_dx, duv_dx) + dot(duv_dy, duv_dy), 1e-12));
 
 			if (layerData[i].hasDisplacementMap == 1) {
 				vec3 viewDirWorld = normalize(eyePosition - FragPos);
 				vec3 viewDirTangent = normalize(transpose(TBN) * viewDirWorld);
+				viewDirTangent.xy = turn * viewDirTangent.xy;
 				layerUV = CalcParallaxUVs(layerUV, duv_dx, duv_dy, viewDirTangent, layerDisplacementMaps[i], layerData[i].displacementScale, uvWorldSize);
 				layerHeight = textureGrad(layerDisplacementMaps[i], layerUV, duv_dx, duv_dy).r;
 			}
@@ -838,6 +875,7 @@ void CalcLayeredSurface(out vec3 outColor)
 			if (layerData[i].hasNormalMap == 1) {
 				vec3 layerNorm = textureGrad(layerNormalMaps[i], layerUV, duv_dx, duv_dy).rgb;
 				layerNorm = normalize(layerNorm * 2.0 - 1.0);
+				layerNorm.xy = layerNorm.xy * turn; // Turned back
 				layerWorldNorm = TangentToWorld(layerNorm, TBN);
 			}
 		} else {
@@ -853,9 +891,13 @@ void CalcLayeredSurface(out vec3 outColor)
 			// Freeze derivatives from the ORIGINAL (un-displaced) UVs.
 			// POM shifts UVs non-linearly, which corrupts hardware dFdx/dFdy
 			// and causes mipmap banding at axis transitions.
-			vec2 duvX_dx = dFdx(uvX); vec2 duvX_dy = dFdy(uvX);
-			vec2 duvY_dx = dFdx(uvY); vec2 duvY_dy = dFdy(uvY);
-			vec2 duvZ_dx = dFdx(uvZ); vec2 duvZ_dy = dFdy(uvZ);
+			vec2 duvX_dx = triDx.zy * tiling; vec2 duvX_dy = triDy.zy * tiling;
+			vec2 duvY_dx = triDx.xz * tiling; vec2 duvY_dy = triDy.xz * tiling;
+			vec2 duvZ_dx = triDx.xy * tiling; vec2 duvZ_dy = triDy.xy * tiling;
+			mat2 turnX = mat2(1.0), turnY = mat2(1.0), turnZ = mat2(1.0);
+			if (triWeights.x > 0.0) turnX = LayerPatch(i, uvX, duvX_dx, duvX_dy);
+			if (triWeights.y > 0.0) turnY = LayerPatch(i, uvY, duvY_dx, duvY_dy);
+			if (triWeights.z > 0.0) turnZ = LayerPatch(i, uvZ, duvZ_dx, duvZ_dy);
 
 			// Apply POM independently per projection axis
 			if (layerData[i].hasDisplacementMap == 1) {
@@ -867,43 +909,47 @@ void CalcLayeredSurface(out vec3 outColor)
 				float vDotN = dot(triViewDir, triNormal);
 
 				// X-plane (cliffs facing X): UV = pos.zy
-				if (triWeights.x > 0.01) {
-					vec3 vdt = vec3(triViewDir.z, triViewDir.y, vDotN);
+				if (triWeights.x > 0.0) {
+					vec3 vdt = vec3(turnX * triViewDir.zy, vDotN);
 					uvX = CalcParallaxUVs(uvX, duvX_dx, duvX_dy, vdt, layerDisplacementMaps[i], layerData[i].displacementScale, triUnitSize / tiling);
 				}
 				// Y-plane (flat ground): UV = pos.xz
-				if (triWeights.y > 0.01) {
-					vec3 vdt = vec3(triViewDir.x, triViewDir.z, vDotN);
+				if (triWeights.y > 0.0) {
+					vec3 vdt = vec3(turnY * triViewDir.xz, vDotN);
 					uvY = CalcParallaxUVs(uvY, duvY_dx, duvY_dy, vdt, layerDisplacementMaps[i], layerData[i].displacementScale, triUnitSize / tiling);
 				}
 				// Z-plane (cliffs facing Z): UV = pos.xy
-				if (triWeights.z > 0.01) {
-					vec3 vdt = vec3(triViewDir.x, triViewDir.y, vDotN);
+				if (triWeights.z > 0.0) {
+					vec3 vdt = vec3(turnZ * triViewDir.xy, vDotN);
 					uvZ = CalcParallaxUVs(uvZ, duvZ_dx, duvZ_dy, vdt, layerDisplacementMaps[i], layerData[i].displacementScale, triUnitSize / tiling);
 				}
 
-				layerHeight = textureGrad(layerDisplacementMaps[i], uvX, duvX_dx, duvX_dy).r * triWeights.x
-				            + textureGrad(layerDisplacementMaps[i], uvY, duvY_dx, duvY_dy).r * triWeights.y
-				            + textureGrad(layerDisplacementMaps[i], uvZ, duvZ_dx, duvZ_dy).r * triWeights.z;
+				layerHeight = 0.0;
+				if (triWeights.x > 0.0) layerHeight += textureGrad(layerDisplacementMaps[i], uvX, duvX_dx, duvX_dy).r * triWeights.x;
+				if (triWeights.y > 0.0) layerHeight += textureGrad(layerDisplacementMaps[i], uvY, duvY_dx, duvY_dy).r * triWeights.y;
+				if (triWeights.z > 0.0) layerHeight += textureGrad(layerDisplacementMaps[i], uvZ, duvZ_dx, duvZ_dy).r * triWeights.z;
 			}
 
 			// Sample diffuse per-axis using textureGrad with frozen derivatives
-			vec3 xDiff = textureGrad(textureLayers[i], uvX, duvX_dx, duvX_dy).rgb;
-			vec3 yDiff = textureGrad(textureLayers[i], uvY, duvY_dx, duvY_dy).rgb;
-			vec3 zDiff = textureGrad(textureLayers[i], uvZ, duvZ_dx, duvZ_dy).rgb;
+			vec3 xDiff = triWeights.x > 0.0 ? textureGrad(textureLayers[i], uvX, duvX_dx, duvX_dy).rgb : vec3(0.0);
+			vec3 yDiff = triWeights.y > 0.0 ? textureGrad(textureLayers[i], uvY, duvY_dx, duvY_dy).rgb : vec3(0.0);
+			vec3 zDiff = triWeights.z > 0.0 ? textureGrad(textureLayers[i], uvZ, duvZ_dx, duvZ_dy).rgb : vec3(0.0);
 			layerSample.rgb = xDiff * triWeights.x + yDiff * triWeights.y + zDiff * triWeights.z;
 			layerSample.a = 1.0;
 
 			// Sample normal maps per-axis with frozen derivatives
 			if (layerData[i].hasNormalMap == 1) {
-				vec3 xNorm = textureGrad(layerNormalMaps[i], uvX, duvX_dx, duvX_dy).rgb * 2.0 - 1.0;
-				vec3 yNorm = textureGrad(layerNormalMaps[i], uvY, duvY_dx, duvY_dy).rgb * 2.0 - 1.0;
-				vec3 zNorm = textureGrad(layerNormalMaps[i], uvZ, duvZ_dx, duvZ_dy).rgb * 2.0 - 1.0;
+				vec3 xNorm = triWeights.x > 0.0 ? textureGrad(layerNormalMaps[i], uvX, duvX_dx, duvX_dy).rgb * 2.0 - 1.0 : vec3(0.0, 0.0, 1.0);
+				vec3 yNorm = triWeights.y > 0.0 ? textureGrad(layerNormalMaps[i], uvY, duvY_dx, duvY_dy).rgb * 2.0 - 1.0 : vec3(0.0, 0.0, 1.0);
+				vec3 zNorm = triWeights.z > 0.0 ? textureGrad(layerNormalMaps[i], uvZ, duvZ_dx, duvZ_dy).rgb * 2.0 - 1.0 : vec3(0.0, 0.0, 1.0);
 
 				// Whiteout blend: perturb the REAL surface normal instead of the projection
 				// axis, otherwise slopes get axis-snapped normals (faceted, blotchy lighting).
 				// Done in the triplanar (object) frame, then rotated back to world space.
 				vec3 N = triNormal;
+				xNorm.xy = xNorm.xy * turnX; // The patches' turns, undone
+				yNorm.xy = yNorm.xy * turnY;
+				zNorm.xy = zNorm.xy * turnZ;
 				xNorm = vec3(xNorm.xy + N.zy, abs(xNorm.z) * N.x);
 				yNorm = vec3(yNorm.xy + N.xz, abs(yNorm.z) * N.y);
 				zNorm = vec3(zNorm.xy + N.xy, abs(zNorm.z) * N.z);
@@ -911,36 +957,6 @@ void CalcLayeredSurface(out vec3 outColor)
 				layerWorldNorm = normalize(objRot * (xNorm.zyx * triWeights.x + yNorm.xzy * triWeights.y + zNorm.xyz * triWeights.z));
 			}
 		}
-
-		// Compute blend weight
-		float weight = 1.0;
-
-		if (layerData[i].blendMode == 1) {
-			// Height: hard cutoff at heightMin. heightMax adds optional transition width.
-			float range = max(layerData[i].heightMax - layerData[i].heightMin, 0.01);
-			weight = clamp((LocalPos.y - layerData[i].heightMin) / range, 0.0, 1.0);
-		}
-		else if (layerData[i].blendMode == 2) {
-			// Slope: hard cutoff at slopeMin with optional transition
-			float range = max(layerData[i].slopeMax - layerData[i].slopeMin, 0.001);
-			weight = clamp((slope - layerData[i].slopeMin) / range, 0.0, 1.0);
-		}
-		else if (layerData[i].blendMode == 3) {
-			// Height + Slope combined: both hard cutoffs
-			float hRange = max(layerData[i].heightMax - layerData[i].heightMin, 0.01);
-			float hWeight = clamp((LocalPos.y - layerData[i].heightMin) / hRange, 0.0, 1.0);
-			float sRange = max(layerData[i].slopeMax - layerData[i].slopeMin, 0.001);
-			float sWeight = clamp((slope - layerData[i].slopeMin) / sRange, 0.0, 1.0);
-			weight = hWeight * sWeight;
-		}
-
-		if (layerData[i].invert == 1) {
-			weight = 1.0 - weight;
-		}
-
-		if ((layerMaskBits & (1 << i)) != 0) weight *= LayerMask(i); // Where the node graph lets it show
-		weight *= layerData[i].opacity; // Removed layerSample.a dependency for triplanar simplicity
-		weight = clamp(weight, 0.0, 1.0);
 
 		// Alpha discard for cutout textures in layered materials — only for layers that are
 		// actually visible here, so a masked-out cutout layer doesn't punch holes everywhere.
@@ -964,6 +980,7 @@ void CalcLayeredSurface(out vec3 outColor)
 		blendedNorm = mix(blendedNorm, layerWorldNorm, weight);
 	}
 
+	if (textureLayerCount > 1 && layerData[0].breakRepetition == 1) baseColor *= GroundVariation(FragPos.xz);
 	outColor = baseColor * material.baseColor.rgb; // Unity-style multiplicative tint
 	gBlendedNormal = normalize(blendedNorm);
 	gUseBlendedNormal = true;

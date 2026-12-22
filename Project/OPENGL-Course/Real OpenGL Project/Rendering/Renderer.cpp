@@ -1,4 +1,5 @@
 #include "Rendering/Renderer.h"
+#include "Rendering/CloudVolume.h"
 #include "Scene/SceneManager.h"
 #include "Core/Camera.h"
 #include "Core/Window.h"
@@ -42,6 +43,9 @@ Renderer::~Renderer()
 	if (skyboxQuadVBO) glDeleteBuffers(1, &skyboxQuadVBO);
 
 	// Scene cubemap cleanup
+	if (cameraProbe.cubemap) glDeleteTextures(1, &cameraProbe.cubemap);
+	if (cameraProbe.fbo) glDeleteFramebuffers(1, &cameraProbe.fbo);
+	if (cameraProbe.depth) glDeleteRenderbuffers(1, &cameraProbe.depth);
 	if (sceneCubemapId)  glDeleteTextures(1, &sceneCubemapId);
 	if (sceneCubemapFBO) glDeleteFramebuffers(1, &sceneCubemapFBO);
 	if (sceneCubemapDepthRBO) glDeleteRenderbuffers(1, &sceneCubemapDepthRBO);
@@ -62,13 +66,15 @@ void Renderer::UpdateAtmosphere(const GraphicsSettings* gs, DirectionalLight& ma
 		glm::vec3 t = atmosphere.SunTransmittance(cameraPos.y, toSun);
 		float el = std::asin(glm::clamp(toSun.y, -1.0f, 1.0f)) + 0.105f;
 		glm::vec3 later = atmosphere.SunTransmittance(cameraPos.y, glm::normalize(glm::vec3(toSun.x, 0.0f, toSun.z) * std::cos(el) + glm::vec3(0.0f, std::sin(el), 0.0f)));
-		float sky = std::max(glm::dot(later, glm::vec3(0.2126f, 0.7152f, 0.0722f)), 0.03f);
+		// (then moonlight: never pitch black, but well under the last of the dusk)
+		float sky = std::max(glm::dot(later, glm::vec3(0.2126f, 0.7152f, 0.0722f)), glm::mix(0.008f, 0.03f, glm::smoothstep(-0.21f, -0.10f, toSun.y)));
 		// The light colours are display-encoded (as the scene's): the linear fractions encoded
 		auto enc = [](glm::vec3 v) { return glm::pow(glm::max(v, glm::vec3(0.0f)), glm::vec3(1.0f / 2.2f)); };
 		// The ambient is the sky's light: its brightness as above, its colour the open sky's own
 		// (blue by day, violet in the blue hour), not the sun's. The light's colour keeps only
 		// its brightness there
-		glm::vec3 irr = atmosphere.SkyIrradiance();
+		// By night the last of the sky's light is the red rim of the twilight: moonlight takes over
+		glm::vec3 irr = atmosphere.SkyIrradiance() + glm::vec3(0.45f, 0.70f, 1.10f) * 0.003f;
 		float irrLum = glm::dot(irr, glm::vec3(0.2126f, 0.7152f, 0.0722f));
 		glm::vec3 hue = irrLum > 1e-9f ? irr / irrLum : glm::vec3(1.0f);
 		glm::vec3 own = *mainLight.GetColourPtr();
@@ -80,7 +86,8 @@ void Renderer::UpdateAtmosphere(const GraphicsSettings* gs, DirectionalLight& ma
 		// The exposure gives back part of it (sunset still darker, the blue hour dim)
 		const glm::vec3 L(0.2126f, 0.7152f, 0.0722f);
 		float level = glm::dot(t, L) * std::max(toSun.y, 0.0f) + 0.15f * sky;
-		atmosphereExposure = std::max(0.0f, -1.6f - std::log2(std::max(level, 1e-4f))) / 2.2f * glm::clamp(gs->timeOfDayExposure, 0.0f, 1.0f);
+		// It stops adapting there: a night stays a night
+		atmosphereExposure = std::max(0.0f, -1.6f - std::log2(std::max(level, 0.006f))) / 2.2f * glm::clamp(gs->timeOfDayExposure, 0.0f, 1.0f);
 	} else {
 		mainLight.SetRenderTint(glm::vec3(1.0f), glm::vec3(1.0f));
 		atmosphereExposure = 0.0f;
@@ -126,7 +133,7 @@ void Renderer::Init()
 	glGenTextures(1, &proceduralSkyTextureId);
 	glBindTexture(GL_TEXTURE_CUBE_MAP, proceduralSkyTextureId);
 	for (unsigned int i = 0; i < 6; ++i) {
-		glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_RGB, 256, 256, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+		glTexImage2D(GL_TEXTURE_CUBE_MAP_POSITIVE_X + i, 0, GL_R11F_G11F_B10F, 256, 256, 0, GL_RGB, GL_HALF_FLOAT, nullptr); // HDR, like the sky it stands for
 	}
 	glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
 	glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -172,7 +179,7 @@ void Renderer::DirectionalShadowMapPass(DirectionalLight* light, SceneManager& s
 	light->EnsureCascadeMap(gs ? gs->shadowResolution : 2048, numCascades);
 	CascadedShadowMap* csm = (CascadedShadowMap*)light->GetShadowMap();
 	if (!csm) return;
-	light->CalculateCascadedLightMatrices(view, projection, near, far, numCascades, gs ? gs->shadowCascadeSplit : 0.75f);
+	light->CalculateCascadedLightMatrices(view, projection, near, far, numCascades, gs ? gs->shadowCascadeSplit : 0.75f, gs && gs->shadowSpreadUpdates);
 	const auto& matrices = light->GetCascadedLightMatrices();
 	const auto& texels = light->GetCascadeTexelSizes();
 
@@ -191,6 +198,7 @@ void Renderer::DirectionalShadowMapPass(DirectionalLight* light, SceneManager& s
 	GLuint actualCascades = std::min((GLuint)matrices.size(), csm->GetCascadeCount());
 	for (GLuint i = 0; i < actualCascades; i++)
 	{
+		if (!light->CascadeNeedsRender((int)i)) continue;	// Last frames' map still covers it
 		csm->WriteLayer(i);
 		glClearColor(0.0f, 0.0f, 0.0f, 0.0f); // Clear to 0.0 (no occlusion)
 		glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
@@ -321,6 +329,11 @@ void Renderer::RenderPass(const glm::mat4& projection, const glm::mat4& view,
 	UpdateReflectionProbes(cameraPos, scene, mainLight, pointLights, pointLightCount, spotLights, spotLightCount, gs);
 	if (profiler) profiler->EndObject();
 
+	// The surroundings of the camera, for water reflections beyond what is on screen
+	if (profiler) profiler->BeginObject("[Camera probe]", 0);
+	UpdateCameraProbe(cameraPos, scene, mainLight, pointLights, pointLightCount, spotLights, spotLightCount, gs);
+	if (profiler) profiler->EndObject();
+
 	if (gs && gs->showWireframe) {
 		glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
 	} else {
@@ -357,9 +370,7 @@ void Renderer::RenderPass(const glm::mat4& projection, const glm::mat4& view,
 	
 	GLint clipPlaneLoc = glGetUniformLocation(mainShader.GetShaderID(), "clipPlane");
 	if (clipPlaneLoc != -1) {
-		while(glGetError() != GL_NO_ERROR);
 		glUniform4f(clipPlaneLoc, 0.0f, 0.0f, 0.0f, 1.0f);
-		if (glGetError() != GL_NO_ERROR) std::cout << "[ERROR] glUniform4f failed for clipPlane at location: " << clipPlaneLoc << " in Renderer line 230\n";
 	}
 
 	mainShader.SetDirectionalLight(&mainLight);
@@ -371,9 +382,7 @@ void Renderer::RenderPass(const glm::mat4& projection, const glm::mat4& view,
 	
 	GLint vLoc = glGetUniformLocation(mainShader.GetShaderID(), "viewMatrix");
 	if (vLoc != -1) {
-		while(glGetError() != GL_NO_ERROR);
 		glUniformMatrix4fv(vLoc, 1, GL_FALSE, glm::value_ptr(view));
-		if (glGetError() != GL_NO_ERROR) std::cout << "[ERROR] glUniformMatrix4fv failed for viewMatrix at location: " << vLoc << "\n";
 	}
 
 	mainLight.GetShadowMap()->Read(GL_TEXTURE3);
@@ -409,10 +418,8 @@ void Renderer::ReflectionPass(const glm::mat4& projection, const glm::mat4& view
 							  DirectionalLight& mainLight,
 							  PointLight* pointLights, unsigned int pointLightCount,
 							  SpotLight* spotLights, unsigned int spotLightCount,
-							  int fbw, int fbh, float waterHeight, const GraphicsSettings* gs)
+							  int fbw, int fbh, const glm::vec4& waterPlane, const GraphicsSettings* gs)
 {
-	UpdateProceduralSkybox(mainLight, gs, (float)glfwGetTime());
-
 	if (gs && gs->showWireframe) {
 		glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
 	} else {
@@ -420,17 +427,20 @@ void Renderer::ReflectionPass(const glm::mat4& projection, const glm::mat4& view
 	}
 
 	glViewport(0, 0, fbw, fbh);
-	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 	glClear(GL_DEPTH_BUFFER_BIT);
 
-	// Reflect camera across water plane (y = waterHeight)
-	glm::mat4 reflectionMatrix(1.0f);
-	reflectionMatrix[1][1] = -1.0f;
-	reflectionMatrix[3][1] = 2.0f * waterHeight;
+	// Reflect camera across the water plane (level for a lake, following a river's slope)
+	glm::mat4 reflectionMatrix = MirrorMatrix(waterPlane);
 	glm::mat4 reflectedView = view * reflectionMatrix;
 
-	glm::vec3 reflectedCamPos = cameraPos;
-	reflectedCamPos.y = 2.0f * waterHeight - reflectedCamPos.y;
+	glm::vec3 reflectedCamPos = glm::vec3(reflectionMatrix * glm::vec4(cameraPos, 1.0f));
+	// Only what lies above the water (n.p + d > 0)
+	const glm::vec4 reflectionClipPlane = waterPlane + glm::vec4(0.0f, 0.0f, 0.0f, 0.01f);
+
+	// Under the water is clipped by the water's own surface (its height map), not the plane
+	scene.UpdateWaterClipMap();
+	scene.SetWaterClipActive(true);
+	// (bound below, after the skybox)
 
 	// Flip face winding since reflection inverts the coordinate system
 	glFrontFace(GL_CW);
@@ -459,14 +469,13 @@ void Renderer::ReflectionPass(const glm::mat4& projection, const glm::mat4& view
 	glUniformMatrix4fv(uniformView, 1, GL_FALSE, glm::value_ptr(reflectedView));
 	glUniform3f(uniformEyePosition, reflectedCamPos.x, reflectedCamPos.y, reflectedCamPos.z);
 
-	// Set clip plane: render only stuff ABOVE water (y > waterHeight)
-	// Clip plane equation: 0*x + 1*y + 0*z + (-waterHeight) > 0
+	// Set clip plane: render only stuff ABOVE water (n.p + d > 0)
 	GLint clipPlaneLoc = glGetUniformLocation(mainShader.GetShaderID(), "clipPlane");
 	if (clipPlaneLoc != -1) {
-		while(glGetError() != GL_NO_ERROR);
-		glUniform4f(clipPlaneLoc, 0.0f, 1.0f, 0.0f, -waterHeight + 0.01f);
-		if (glGetError() != GL_NO_ERROR) std::cout << "[ERROR] glUniform4f failed for clipPlane at location: " << clipPlaneLoc << " in Renderer line 337\n";
+		glUniform4fv(clipPlaneLoc, 1, glm::value_ptr(reflectionClipPlane));
 	}
+	scene.BindWaterClipMap();
+	scene.SetWaterClipUniforms(mainShader.GetShaderID(), true);
 
 	mainShader.SetDirectionalLight(&mainLight);
 	mainShader.SetPointLights(pointLights, pointLightCount, 4, 0);
@@ -476,9 +485,7 @@ void Renderer::ReflectionPass(const glm::mat4& projection, const glm::mat4& view
 	
 	GLint vLoc = glGetUniformLocation(mainShader.GetShaderID(), "viewMatrix");
 	if (vLoc != -1) {
-		while(glGetError() != GL_NO_ERROR);
 		glUniformMatrix4fv(vLoc, 1, GL_FALSE, glm::value_ptr(reflectedView));
-		if (glGetError() != GL_NO_ERROR) std::cout << "[ERROR] glUniformMatrix4fv failed for viewMatrix at location: " << vLoc << "\n";
 	}
 
 	mainLight.GetShadowMap()->Read(GL_TEXTURE3);
@@ -492,10 +499,10 @@ void Renderer::ReflectionPass(const glm::mat4& projection, const glm::mat4& view
 	float time = (float)glfwGetTime();
 
 	// Render opaque scene objects only (no transparent/water) with clip plane active
-	glm::vec4 reflectionClipPlane = glm::vec4(0.0f, 1.0f, 0.0f, -waterHeight + 0.01f);
-	scene.RenderAll(projection, reflectedView, reflectedCamPos, &mainLight, pointLights, pointLightCount, spotLights, spotLightCount, time, nullptr, nullptr, (float)fbw, (float)fbh, this, 0, 0, 0, reflectionClipPlane, glm::mat4(1.0f), gs);
+	scene.RenderAll(projection, reflectedView, reflectedCamPos, &mainLight, pointLights, pointLightCount, spotLights, spotLightCount, time, &frustum, nullptr, (float)fbw, (float)fbh, this, 0, 0, 0, reflectionClipPlane, glm::mat4(1.0f), gs);
 
 	// Restore state
+	scene.SetWaterClipActive(false);
 	glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
 	glDisable(GL_CLIP_DISTANCE0);
 	glFrontFace(GL_CCW);
@@ -504,10 +511,9 @@ void Renderer::ReflectionPass(const glm::mat4& projection, const glm::mat4& view
 	// Reset clip plane to neutral on the main shader
 	if (clipPlaneLoc != -1) {
 		mainShader.UseShader(); // MUST BIND BEFORE SETTING UNIFORM
-		while(glGetError() != GL_NO_ERROR);
 		glUniform4f(clipPlaneLoc, 0.0f, 0.0f, 0.0f, 1.0f);
-		if (glGetError() != GL_NO_ERROR) std::cout << "[ERROR] glUniform4f failed for clipPlane at location: " << clipPlaneLoc << " in Renderer line 372\n";
 	}
+	scene.SetWaterClipUniforms(mainShader.GetShaderID(), false);
 }
 
 Shader* Renderer::GetInstancedShader(Shader* original)
@@ -819,6 +825,14 @@ void Renderer::CaptureProbeFace(GameObject* obj, const glm::vec3& capturePos, in
 		obj->SetCustomCubemapDepthRBO(cubemapDepthRBO);
 	}
 
+	RenderCubemapFace(cubemapId, cubemapFBO, capturePos, face, scene, obj, mainLight, pointLights, pointLightCount,
+		spotLights, spotLightCount, gs, false);
+}
+
+void Renderer::RenderCubemapFace(GLuint cubemapId, GLuint cubemapFBO, const glm::vec3& capturePos, int face, SceneManager& scene,
+	GameObject* exclude, DirectionalLight& mainLight, PointLight* pointLights, unsigned int pointLightCount,
+	SpotLight* spotLights, unsigned int spotLightCount, const GraphicsSettings* gs, bool skyAlphaZero)
+{
 	static const glm::vec3 dirs[6] = { {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1} };
 	static const glm::vec3 ups[6] = { {0, -1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, -1, 0} };
 	const glm::mat4 captureProj = glm::perspective(glm::radians(90.0f), 1.0f, 0.1f, 1000.0f);
@@ -832,21 +846,24 @@ void Renderer::CaptureProbeFace(GameObject* obj, const glm::vec3& capturePos, in
 	glBindFramebuffer(GL_FRAMEBUFFER, cubemapFBO);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, cubemapId, 0);
 	glViewport(0, 0, PROBE_SIZE, PROBE_SIZE);
-	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+	glClearColor(0.0f, 0.0f, 0.0f, skyAlphaZero ? 0.0f : 1.0f);
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	glEnable(GL_DEPTH_TEST);
 
-	// The sky behind everything
+	// The sky behind everything (its alpha left as cleared when the scene is told apart)
 	glDisable(GL_BLEND);
 	glDisable(GL_CULL_FACE);
+	if (skyAlphaZero) glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_FALSE);
 	if (!gs || !gs->volumetricSkyEnabled) skybox.DrawSkybox(captureView, captureProj);
 	else skybox.DrawSkyboxFromCubemap(proceduralSkyTextureId, captureView, captureProj);
+	if (skyAlphaZero) glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
 	glEnable(GL_CULL_FACE);
 
-	// The scene without the object itself (no shadow re-render, no water)
-	scene.SetExcludeObject(obj);
+	// The scene (no shadow re-render, no water); alpha accumulates its coverage
+	scene.SetExcludeObject(exclude);
 	glEnable(GL_BLEND);
-	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	if (skyAlphaZero) glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+	else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	Frustum faceFrustum = Frustum::CreateFrustumFromMatrix(captureProj * captureView);
 	scene.RenderAll(
 		captureProj, captureView, capturePos,
@@ -856,12 +873,65 @@ void Renderer::CaptureProbeFace(GameObject* obj, const glm::vec3& capturePos, in
 		this, 0, 0, 0,
 		glm::vec4(0, 0, 0, 1), glm::mat4(1.0f), gs);
 	glDisable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 	scene.SetExcludeObject(nullptr);
 
 	isRenderingCubemap = false;
 	glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)oldFBO);
 	glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
 	glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
+}
+
+void Renderer::UpdateCameraProbe(const glm::vec3& cameraPos, SceneManager& scene, DirectionalLight& mainLight,
+	PointLight* pointLights, unsigned int pointLightCount, SpotLight* spotLights, unsigned int spotLightCount,
+	const GraphicsSettings* gs)
+{
+	CameraProbe& p = cameraProbe;
+	if (p.cubemap == 0) {
+		int levels = 1 + (int)std::floor(std::log2((float)PROBE_SIZE));
+		glGenTextures(1, &p.cubemap);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, p.cubemap);
+		glTexStorage2D(GL_TEXTURE_CUBE_MAP, levels, GL_RGBA16F, PROBE_SIZE, PROBE_SIZE);
+		glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+		glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		glTexParameteri(GL_TEXTURE_CUBE_MAP, GL_TEXTURE_WRAP_R, GL_CLAMP_TO_EDGE);
+		glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+		glGenFramebuffers(1, &p.fbo);
+		glGenRenderbuffers(1, &p.depth);
+		glBindRenderbuffer(GL_RENDERBUFFER, p.depth);
+		glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, PROBE_SIZE, PROBE_SIZE);
+		GLint oldFbo = 0;
+		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFbo);
+		glBindFramebuffer(GL_FRAMEBUFFER, p.fbo);
+		glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, p.depth);
+		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)oldFbo);
+	}
+
+	// A new round from where the camera is: it moved away, or the light / clouds had time to change
+	double now = glfwGetTime();
+	bool moved = glm::distance(cameraPos, p.position) > 8.0f;
+	if (p.dirtyFaces == 0 && (moved || now - p.roundStarted > 3.0)) {
+		p.position = cameraPos;
+		p.dirtyFaces = 0x3F;
+		p.roundStarted = now;
+	}
+	if (p.dirtyFaces == 0) return;
+
+	// The first round all at once (nothing to show before), then one face per frame
+	int budget = p.facesCaptured < 6 ? 6 : 1;
+	for (int face = 0; face < 6 && budget > 0; face++) {
+		if (!(p.dirtyFaces & (1 << face))) continue;
+		RenderCubemapFace(p.cubemap, p.fbo, p.position, face, scene, nullptr, mainLight, pointLights, pointLightCount,
+			spotLights, spotLightCount, gs, true);
+		p.dirtyFaces &= ~(1 << face);
+		p.facesCaptured = std::min(6, p.facesCaptured + 1);
+		budget--;
+	}
+	glBindTexture(GL_TEXTURE_CUBE_MAP, p.cubemap);
+	glGenerateMipmap(GL_TEXTURE_CUBE_MAP);
+	glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
 }
 
 void Renderer::UpdateProceduralSkybox(DirectionalLight& mainLight, const GraphicsSettings* gs, float time)
@@ -942,10 +1012,6 @@ void Renderer::UpdateProceduralSkybox(DirectionalLight& mainLight, const Graphic
 		glUniform3fv(glGetUniformLocation(skyShader->GetShaderID(), "sunDir"), 1, glm::value_ptr(dirToSun));
 		glUniform3fv(glGetUniformLocation(skyShader->GetShaderID(), "sunColor"), 1, glm::value_ptr(*mainLight.GetColourPtr()));
 		glUniform1i(glGetUniformLocation(skyShader->GetShaderID(), "cloudsEnabled"), gs->cloudsEnabled ? 1 : 0);
-		glUniform1f(glGetUniformLocation(skyShader->GetShaderID(), "cloudsDensity"), gs->cloudsDensity);
-		glUniform1f(glGetUniformLocation(skyShader->GetShaderID(), "cloudsLayer"), gs->cloudsLayer);
-		glUniform1f(glGetUniformLocation(skyShader->GetShaderID(), "cloudsSpeed"), gs->cloudsSpeed);
-		glUniform1f(glGetUniformLocation(skyShader->GetShaderID(), "cloudsSharpness"), gs->cloudsSharpness);
 		glUniform3fv(glGetUniformLocation(skyShader->GetShaderID(), "zenithDay"), 1, glm::value_ptr(gs->zenithDay));
 		glUniform3fv(glGetUniformLocation(skyShader->GetShaderID(), "horizonDay"), 1, glm::value_ptr(gs->horizonDay));
 		glUniform3fv(glGetUniformLocation(skyShader->GetShaderID(), "zenithSunset"), 1, glm::value_ptr(gs->zenithSunset));
@@ -955,14 +1021,7 @@ void Renderer::UpdateProceduralSkybox(DirectionalLight& mainLight, const Graphic
 		glUniform1i(glGetUniformLocation(skyShader->GetShaderID(), "physicalAtmosphere"), gs->physicalAtmosphere ? 1 : 0);
 		glUniform3fv(glGetUniformLocation(skyShader->GetShaderID(), "cameraWorldPos"), 1, glm::value_ptr(skyCameraPos));
 		atmosphere.Bind(skyShader->GetShaderID());
-		// The clouds' noise volumes, on the same units as the main sky (Application)
-		glActiveTexture(GL_TEXTURE0 + 40);
-		glBindTexture(GL_TEXTURE_3D, cloudShapeNoise);
-		glUniform1i(glGetUniformLocation(skyShader->GetShaderID(), "cloudShapeNoise"), 40);
-		glActiveTexture(GL_TEXTURE0 + 41);
-		glBindTexture(GL_TEXTURE_3D, cloudDetailNoise);
-		glUniform1i(glGetUniformLocation(skyShader->GetShaderID(), "cloudDetailNoise"), 41);
-		glActiveTexture(GL_TEXTURE0);
+		if (clouds) clouds->Bind(skyShader->GetShaderID(), *gs, time);
 	} else {
 		glUniform1f(glGetUniformLocation(skyShader->GetShaderID(), "starDensity"), gs->universeStarDensity);
 		glUniform1f(glGetUniformLocation(skyShader->GetShaderID(), "starBrightness"), gs->universeStarBrightness);
@@ -975,14 +1034,14 @@ void Renderer::UpdateProceduralSkybox(DirectionalLight& mainLight, const Graphic
 	glBindVertexArray(skyboxQuadVAO);
 
 	// Time slicing (Unity's "Individual faces" for realtime reflection probes): one face per
-	// call — it is called by the reflection and the main pass, so the cube is complete every
-	// 3 frames — but all six at once when the sun or the sky settings changed
+	// frame, all six at once when the sun or the sky settings changed
 	SkyCubemapState state;
 	std::memset(&state, 0, sizeof(state));
 	state.skyboxType = (int)gs->skyboxType;
 	state.cloudsEnabled = gs->cloudsEnabled ? 1 : 0;
 	state.cloudsDensity = gs->cloudsDensity;
 	state.cloudsLayer = gs->cloudsLayer;
+	state.cloudsHigh = gs->cloudsHigh;
 	state.cloudsSpeed = gs->cloudsSpeed;
 	state.cloudsSharpness = gs->cloudsSharpness;
 	state.atmosphere[0] = gs->physicalAtmosphere ? 1.0f : 0.0f;
@@ -998,8 +1057,7 @@ void Renderer::UpdateProceduralSkybox(DirectionalLight& mainLight, const Graphic
 	state.universe[2] = gs->universeNebulaIntensity; state.universe[3] = gs->universeSpeed;
 	state.nebula[0] = gs->universeNebulaColor1;
 	state.nebula[1] = gs->universeNebulaColor2;
-	state.cloudNoise[0] = cloudShapeNoise;
-	state.cloudNoise[1] = cloudDetailNoise;
+	state.cloudsReady = clouds && clouds->Ready() ? 1 : 0;
 	bool allFaces = !skyCubemapValid || std::memcmp(&state, &lastSkyState, sizeof(state)) != 0;
 	lastSkyState = state;
 	skyCubemapValid = true;

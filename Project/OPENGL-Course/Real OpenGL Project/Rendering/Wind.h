@@ -29,6 +29,7 @@ public:
 	void Update(const GraphicsSettings* gs, float deltaTime);
 
 	glm::vec2 GetDirection() const { return direction; } // World xz, unit: where the wind blows to
+	glm::vec2 GetCloudDrift() const { return glm::vec2((float)cloudDrift[0], (float)cloudDrift[1]); } // World xz (m), since the start
 
 private:
 	struct Block {

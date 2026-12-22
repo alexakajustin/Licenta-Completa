@@ -1,17 +1,17 @@
 {
     "camera": {
         "front": [
-            0.5272526741027832,
-            -0.10018806159496307,
-            -0.8437813520431519
+            0.4987820088863373,
+            0.06975647062063217,
+            -0.8639158606529236
         ],
-        "pitch": -5.75,
+        "pitch": 4.0,
         "position": [
-            5.845190048217773,
-            268.4730529785156,
-            -310.6438293457031
+            289.0,
+            241.0,
+            109.0
         ],
-        "yaw": -778.0
+        "yaw": -60.0
     },
     "instancedGroups": [
         {
@@ -102,17 +102,17 @@
     ],
     "lights": [
         {
-            "ambientIntensity": 0.48399999737739563,
+            "ambientIntensity": 0.75,
             "color": [
                 1.0,
-                0.5495213270187378,
-                0.2541254162788391
+                0.8199999928474426,
+                0.6000000238418579
             ],
-            "diffuseIntensity": 2.0,
+            "diffuseIntensity": 2.5999999046325684,
             "direction": [
-                -0.4405050575733185,
-                -0.24192185699939728,
-                0.8645398020744324
+                -0.4120275378227234,
+                -0.11320321261882782,
+                0.904111921787262
             ],
             "name": "Sun",
             "type": "Directional"
@@ -120,7 +120,7 @@
     ],
     "nodeGraphs": {
         "activeTabIndex": 0,
-        "nextId": 26484,
+        "nextId": 34053,
         "tabs": [
             {
                 "graph": {
@@ -146,7 +146,7 @@
                             "start": 8378
                         }
                     ],
-                    "nextId": 26484,
+                    "nextId": 34053,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -188,48 +188,48 @@
                                     "heightMax": 100.0,
                                     "heightMin": 0.0,
                                     "invert": false,
-                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_nor_gl_4k.jpg",
-                                    "opacity": 1.0,
-                                    "slopeMax": 0.5,
-                                    "slopeMin": 0.0,
-                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_diff_4k.jpg",
-                                    "tiling": 160.0
-                                },
-                                {
-                                    "blendMode": 1,
-                                    "heightMax": 168.0,
-                                    "heightMin": 159.0,
-                                    "invert": false,
-                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_nor_gl_4k.jpg",
-                                    "opacity": 1.0,
-                                    "slopeMax": 0.5,
-                                    "slopeMin": 0.0,
-                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_diff_4k.jpg",
-                                    "tiling": 160.0
-                                },
-                                {
-                                    "blendMode": 1,
-                                    "heightMax": -9999.0,
-                                    "heightMin": -10000.0,
-                                    "invert": false,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_nor_gl_4k.jpg",
                                     "opacity": 1.0,
                                     "slopeMax": 0.5,
                                     "slopeMin": 0.0,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_diff_4k.jpg",
-                                    "tiling": 160.0
+                                    "tiling": 170.0
+                                },
+                                {
+                                    "blendMode": 0,
+                                    "heightMax": 100.0,
+                                    "heightMin": 0.0,
+                                    "invert": false,
+                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_nor_gl_4k.jpg",
+                                    "opacity": 0.8500000238418579,
+                                    "slopeMax": 0.5,
+                                    "slopeMin": 0.0,
+                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_diff_4k.jpg",
+                                    "tiling": 170.0
+                                },
+                                {
+                                    "blendMode": 0,
+                                    "heightMax": 100.0,
+                                    "heightMin": 0.0,
+                                    "invert": false,
+                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_nor_gl_4k.jpg",
+                                    "opacity": 0.8999999761581421,
+                                    "slopeMax": 0.5,
+                                    "slopeMin": 0.0,
+                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_diff_4k.jpg",
+                                    "tiling": 150.0
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 335.0,
-                                    "heightMin": 300.0,
-                                    "invert": false,
+                                    "heightMax": 236.60000610351563,
+                                    "heightMin": 235.3000030517578,
+                                    "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
                                     "opacity": 1.0,
                                     "slopeMax": 0.5,
                                     "slopeMin": 0.0,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_diff_4k.jpg",
-                                    "tiling": 160.0
+                                    "tiling": 170.0
                                 },
                                 {
                                     "blendMode": 2,
@@ -238,10 +238,10 @@
                                     "invert": false,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_nor_gl_4k.jpg",
                                     "opacity": 1.0,
-                                    "slopeMax": 0.3199999928474426,
-                                    "slopeMin": 0.20000000298023224,
+                                    "slopeMax": 0.4000000059604645,
+                                    "slopeMin": 0.27000001072883606,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_diff_4k.jpg",
-                                    "tiling": 120.0
+                                    "tiling": 90.0
                                 }
                             ],
                             "cachedTexturePath": "",
@@ -296,8 +296,8 @@
                             "useNormalDisplacement": false
                         },
                         {
-                            "baseDepth": 11.300000190734863,
-                            "baseWidth": 5.900000095367432,
+                            "baseDepth": 2.200000047683716,
+                            "baseWidth": 8.0,
                             "editorPos": [
                                 857.0,
                                 -188.09999084472656
@@ -310,13 +310,17 @@
                                 "lakeWaterOffset": 8384,
                                 "maxSteps": 8380,
                                 "mesh": 8377,
+                                "minLakeArea": 32668,
                                 "riverWaterOffset": 8383,
                                 "smoothPasses": 8385,
+                                "sourceArea": 32667,
                                 "springCount": 8379
                             },
                             "lakeDepth": 4.0,
                             "lakeWaterOffset": -0.10000000149011612,
                             "maxSteps": 1500,
+                            "minLakeArea": 0.25,
+                            "network": 1,
                             "out": {
                                 "mesh": 8378
                             },
@@ -329,50 +333,55 @@
                             },
                             "riverWaterOffset": 0.004999999888241291,
                             "smoothPasses": 8,
+                            "sourceArea": 5.0,
                             "springCount": 8,
                             "title": "River",
                             "type": "river"
                         },
                         {
-                            "brushRadius": 3,
-                            "depositSpeed": 0.30000001192092896,
-                            "dropletsPerCell": 8.0,
-                            "edgeFadeCells": 40.0,
+                            "deposition": 0.6000000238418579,
                             "editorPos": [
                                 535.0,
                                 -238.09999084472656
                             ],
-                            "erodeSpeed": 0.4000000059604645,
-                            "evaporation": 0.009999999776482582,
+                            "follow": 0.75,
                             "id": 470,
                             "in": {
-                                "brushRadius": 8394,
-                                "depositSpeed": 8392,
-                                "dropletsPerCell": 8390,
-                                "edgeFadeCells": 8399,
-                                "erodeSpeed": 8391,
-                                "evaporation": 8396,
-                                "inertia": 8395,
+                                "deposition": 32684,
+                                "follow": 32681,
+                                "lakeDepth": 32692,
+                                "lakes": 32691,
                                 "mesh": 8388,
-                                "sedimentCapacity": 8393,
-                                "seed": 8401,
-                                "simulationCells": 23100,
-                                "smoothPasses": 8400,
-                                "talusAngle": 8397,
-                                "thermalIterations": 8398
+                                "relief": 32680,
+                                "seed": 32693,
+                                "simulationCells": 32694,
+                                "strata": 32686,
+                                "strataThickness": 32687,
+                                "strataTilt": 32688,
+                                "talusAngle": 32685,
+                                "valleyDensity": 32682,
+                                "valleyWidth": 32683,
+                                "windAngle": 32690,
+                                "windward": 32689
                             },
-                            "inertia": 0.05000000074505806,
+                            "lakeDepth": 26.0,
+                            "lakes": 2,
                             "out": {
                                 "mesh": 8389
                             },
-                            "sedimentCapacity": 6.0,
-                            "seed": 42,
-                            "simulationCells": 512,
-                            "smoothPasses": 0,
+                            "relief": 1.0,
+                            "seed": 3,
+                            "simulationCells": 1024,
+                            "strata": 0.550000011920929,
+                            "strataThickness": 38.0,
+                            "strataTilt": 0.11999999731779099,
                             "talusAngle": 35.0,
-                            "thermalIterations": 20,
-                            "title": "Hydraulic Erosion",
-                            "type": "hydraulic_erosion"
+                            "title": "Landscape Erosion",
+                            "type": "landscape_erosion",
+                            "valleyDensity": 0.75,
+                            "valleyWidth": 110.0,
+                            "windAngle": 225.0,
+                            "windward": 0.4000000059604645
                         },
                         {
                             "editorPos": [
@@ -489,7 +498,7 @@
                             "start": 8511
                         }
                     ],
-                    "nextId": 26484,
+                    "nextId": 34053,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -531,48 +540,48 @@
                                     "heightMax": 100.0,
                                     "heightMin": 0.0,
                                     "invert": false,
-                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_nor_gl_4k.jpg",
-                                    "opacity": 1.0,
-                                    "slopeMax": 0.5,
-                                    "slopeMin": 0.0,
-                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_diff_4k.jpg",
-                                    "tiling": 160.0
-                                },
-                                {
-                                    "blendMode": 1,
-                                    "heightMax": 168.0,
-                                    "heightMin": 159.0,
-                                    "invert": false,
-                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_nor_gl_4k.jpg",
-                                    "opacity": 1.0,
-                                    "slopeMax": 0.5,
-                                    "slopeMin": 0.0,
-                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_diff_4k.jpg",
-                                    "tiling": 160.0
-                                },
-                                {
-                                    "blendMode": 1,
-                                    "heightMax": -9999.0,
-                                    "heightMin": -10000.0,
-                                    "invert": false,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_nor_gl_4k.jpg",
                                     "opacity": 1.0,
                                     "slopeMax": 0.5,
                                     "slopeMin": 0.0,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_diff_4k.jpg",
-                                    "tiling": 160.0
+                                    "tiling": 170.0
+                                },
+                                {
+                                    "blendMode": 0,
+                                    "heightMax": 100.0,
+                                    "heightMin": 0.0,
+                                    "invert": false,
+                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_nor_gl_4k.jpg",
+                                    "opacity": 0.8500000238418579,
+                                    "slopeMax": 0.5,
+                                    "slopeMin": 0.0,
+                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_diff_4k.jpg",
+                                    "tiling": 170.0
+                                },
+                                {
+                                    "blendMode": 0,
+                                    "heightMax": 100.0,
+                                    "heightMin": 0.0,
+                                    "invert": false,
+                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_nor_gl_4k.jpg",
+                                    "opacity": 0.8999999761581421,
+                                    "slopeMax": 0.5,
+                                    "slopeMin": 0.0,
+                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_diff_4k.jpg",
+                                    "tiling": 150.0
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 335.0,
-                                    "heightMin": 300.0,
-                                    "invert": false,
+                                    "heightMax": 236.60000610351563,
+                                    "heightMin": 235.3000030517578,
+                                    "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
                                     "opacity": 1.0,
                                     "slopeMax": 0.5,
                                     "slopeMin": 0.0,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_diff_4k.jpg",
-                                    "tiling": 160.0
+                                    "tiling": 170.0
                                 },
                                 {
                                     "blendMode": 2,
@@ -581,10 +590,10 @@
                                     "invert": false,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_nor_gl_4k.jpg",
                                     "opacity": 1.0,
-                                    "slopeMax": 0.3199999928474426,
-                                    "slopeMin": 0.20000000298023224,
+                                    "slopeMax": 0.4000000059604645,
+                                    "slopeMin": 0.27000001072883606,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_diff_4k.jpg",
-                                    "tiling": 120.0
+                                    "tiling": 90.0
                                 }
                             ],
                             "cachedTexturePath": "",
@@ -607,9 +616,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -659,7 +668,7 @@
                             "type": "scene_object"
                         },
                         {
-                            "count": 8000,
+                            "count": 19000,
                             "editorPos": [
                                 254.0,
                                 -485.6999816894531
@@ -704,14 +713,14 @@
                             },
                             "normalAxis": 1,
                             "normalComparison": 1,
-                            "normalFalloff": 0.05999999865889549,
-                            "normalThreshold": 0.8199999928474426,
+                            "normalFalloff": 0.10000000149011612,
+                            "normalThreshold": 0.7599999904632568,
                             "out": {
                                 "passed": 8425,
                                 "rejected": 8426
                             },
                             "positionFalloff": 6.0,
-                            "threshold": 164.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": true,
@@ -742,8 +751,8 @@
                                 "passed": 8435,
                                 "rejected": 8436
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 300.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 330.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -778,9 +787,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -830,7 +839,7 @@
                             "type": "scene_object"
                         },
                         {
-                            "count": 4400,
+                            "count": 8000,
                             "editorPos": [
                                 254.0,
                                 -149.89999389648438
@@ -875,14 +884,14 @@
                             },
                             "normalAxis": 1,
                             "normalComparison": 1,
-                            "normalFalloff": 0.05999999865889549,
-                            "normalThreshold": 0.8399999737739563,
+                            "normalFalloff": 0.10000000149011612,
+                            "normalThreshold": 0.7599999904632568,
                             "out": {
                                 "passed": 8474,
                                 "rejected": 8475
                             },
                             "positionFalloff": 6.0,
-                            "threshold": 164.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": true,
@@ -913,8 +922,8 @@
                                 "passed": 8484,
                                 "rejected": 8485
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 285.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 330.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -949,9 +958,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -1001,10 +1010,10 @@
                             "type": "scene_object"
                         },
                         {
-                            "count": 1800,
+                            "count": 7000,
                             "editorPos": [
                                 254.0,
-                                185.89999389648438
+                                184.6483154296875
                             ],
                             "id": 5071,
                             "in": {
@@ -1031,8 +1040,8 @@
                             "axis": 1,
                             "comparison": 1,
                             "editorPos": [
-                                706.0,
-                                293.9000244140625
+                                684.75146484375,
+                                555.4214477539063
                             ],
                             "id": 5078,
                             "in": {
@@ -1046,14 +1055,14 @@
                             },
                             "normalAxis": 1,
                             "normalComparison": 1,
-                            "normalFalloff": 0.05999999865889549,
-                            "normalThreshold": 0.8600000143051147,
+                            "normalFalloff": 0.10000000149011612,
+                            "normalThreshold": 0.7599999904632568,
                             "out": {
                                 "passed": 8523,
                                 "rejected": 8524
                             },
                             "positionFalloff": 6.0,
-                            "threshold": 168.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": true,
@@ -1063,8 +1072,8 @@
                             "axis": 1,
                             "comparison": 0,
                             "editorPos": [
-                                1025.0,
-                                218.9000244140625
+                                1062.593994140625,
+                                437.92413330078125
                             ],
                             "id": 5084,
                             "in": {
@@ -1084,8 +1093,8 @@
                                 "passed": 8533,
                                 "rejected": 8534
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 255.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 330.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -1094,8 +1103,8 @@
                         {
                             "bufferDistance": -0.4000000059604645,
                             "editorPos": [
-                                1299.0,
-                                206.9000244140625
+                                1483.69921875,
+                                548.5123901367188
                             ],
                             "filterMode": 0,
                             "horizontalMargin": 6.0,
@@ -1120,44 +1129,7 @@
                         },
                         {
                             "alignToNormal": false,
-                            "deletionVolumes": [
-                                {
-                                    "radius": 12.896989822387695,
-                                    "x": 560.3889770507813,
-                                    "y": 300.2456970214844,
-                                    "z": -277.3992919921875
-                                },
-                                {
-                                    "radius": 12.508234024047852,
-                                    "x": 560.3889770507813,
-                                    "y": 300.2456970214844,
-                                    "z": -277.3992919921875
-                                },
-                                {
-                                    "radius": 12.48971176147461,
-                                    "x": 560.3889770507813,
-                                    "y": 300.2456970214844,
-                                    "z": -277.3992919921875
-                                },
-                                {
-                                    "radius": 12.321779251098633,
-                                    "x": 560.3889770507813,
-                                    "y": 300.2456970214844,
-                                    "z": -277.3992919921875
-                                },
-                                {
-                                    "radius": 12.226262092590332,
-                                    "x": 560.3889770507813,
-                                    "y": 300.2456970214844,
-                                    "z": -277.3992919921875
-                                },
-                                {
-                                    "radius": 11.60771369934082,
-                                    "x": 560.3889770507813,
-                                    "y": 300.2456970214844,
-                                    "z": -277.3992919921875
-                                }
-                            ],
+                            "deletionVolumes": [],
                             "editorPos": [
                                 1598.0,
                                 -352.70001220703125
@@ -1441,7 +1413,7 @@
                             "start": 20151
                         }
                     ],
-                    "nextId": 26484,
+                    "nextId": 34053,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -1483,48 +1455,48 @@
                                     "heightMax": 100.0,
                                     "heightMin": 0.0,
                                     "invert": false,
-                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_nor_gl_4k.jpg",
-                                    "opacity": 1.0,
-                                    "slopeMax": 0.5,
-                                    "slopeMin": 0.0,
-                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_diff_4k.jpg",
-                                    "tiling": 160.0
-                                },
-                                {
-                                    "blendMode": 1,
-                                    "heightMax": 168.0,
-                                    "heightMin": 159.0,
-                                    "invert": false,
-                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_nor_gl_4k.jpg",
-                                    "opacity": 1.0,
-                                    "slopeMax": 0.5,
-                                    "slopeMin": 0.0,
-                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_diff_4k.jpg",
-                                    "tiling": 160.0
-                                },
-                                {
-                                    "blendMode": 1,
-                                    "heightMax": -9999.0,
-                                    "heightMin": -10000.0,
-                                    "invert": false,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_nor_gl_4k.jpg",
                                     "opacity": 1.0,
                                     "slopeMax": 0.5,
                                     "slopeMin": 0.0,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_diff_4k.jpg",
-                                    "tiling": 160.0
+                                    "tiling": 170.0
+                                },
+                                {
+                                    "blendMode": 0,
+                                    "heightMax": 100.0,
+                                    "heightMin": 0.0,
+                                    "invert": false,
+                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_nor_gl_4k.jpg",
+                                    "opacity": 0.8500000238418579,
+                                    "slopeMax": 0.5,
+                                    "slopeMin": 0.0,
+                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_diff_4k.jpg",
+                                    "tiling": 170.0
+                                },
+                                {
+                                    "blendMode": 0,
+                                    "heightMax": 100.0,
+                                    "heightMin": 0.0,
+                                    "invert": false,
+                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_nor_gl_4k.jpg",
+                                    "opacity": 0.8999999761581421,
+                                    "slopeMax": 0.5,
+                                    "slopeMin": 0.0,
+                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_diff_4k.jpg",
+                                    "tiling": 150.0
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 335.0,
-                                    "heightMin": 300.0,
-                                    "invert": false,
+                                    "heightMax": 236.60000610351563,
+                                    "heightMin": 235.3000030517578,
+                                    "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
                                     "opacity": 1.0,
                                     "slopeMax": 0.5,
                                     "slopeMin": 0.0,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_diff_4k.jpg",
-                                    "tiling": 160.0
+                                    "tiling": 170.0
                                 },
                                 {
                                     "blendMode": 2,
@@ -1533,16 +1505,16 @@
                                     "invert": false,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_nor_gl_4k.jpg",
                                     "opacity": 1.0,
-                                    "slopeMax": 0.3199999928474426,
-                                    "slopeMin": 0.20000000298023224,
+                                    "slopeMax": 0.4000000059604645,
+                                    "slopeMin": 0.27000001072883606,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_diff_4k.jpg",
-                                    "tiling": 120.0
+                                    "tiling": 90.0
                                 }
                             ],
                             "cachedTexturePath": "",
                             "editorPos": [
                                 0.0,
-                                -744.300048828125
+                                -1016.3502197265625
                             ],
                             "forceOriginalPrimitive": false,
                             "hasCachedMaterial": true,
@@ -1559,9 +1531,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -1595,7 +1567,7 @@
                             "cachedTexturePath": "",
                             "editorPos": [
                                 0.0,
-                                -526.5000610351563
+                                -798.2501831054688
                             ],
                             "forceOriginalPrimitive": true,
                             "hasCachedMaterial": true,
@@ -1613,8 +1585,8 @@
                         {
                             "count": 40000,
                             "editorPos": [
-                                254.0,
-                                -989.4000244140625
+                                361.0,
+                                -989.1001586914063
                             ],
                             "id": 5104,
                             "in": {
@@ -1641,8 +1613,8 @@
                             "axis": 1,
                             "comparison": 1,
                             "editorPos": [
-                                706.0,
-                                -1637.4000244140625
+                                813.0,
+                                -1637.100341796875
                             ],
                             "id": 5111,
                             "in": {
@@ -1656,14 +1628,14 @@
                             },
                             "normalAxis": 1,
                             "normalComparison": 1,
-                            "normalFalloff": 0.05999999865889549,
-                            "normalThreshold": 0.8399999737739563,
+                            "normalFalloff": 0.10000000149011612,
+                            "normalThreshold": 0.7799999713897705,
                             "out": {
                                 "passed": 8608,
                                 "rejected": 8609
                             },
                             "positionFalloff": 4.0,
-                            "threshold": 160.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": true,
@@ -1673,8 +1645,8 @@
                             "axis": 1,
                             "comparison": 0,
                             "editorPos": [
-                                1025.0,
-                                -1187.4000244140625
+                                1132.0,
+                                -1187.1002197265625
                             ],
                             "id": 5117,
                             "in": {
@@ -1694,8 +1666,8 @@
                                 "passed": 8618,
                                 "rejected": 8619
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 290.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 330.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -1704,8 +1676,8 @@
                         {
                             "bufferDistance": -0.15000000596046448,
                             "editorPos": [
-                                1299.0,
-                                -1115.4000244140625
+                                1406.0,
+                                -1115.10009765625
                             ],
                             "filterMode": 0,
                             "horizontalMargin": 1.5,
@@ -1730,9 +1702,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -1766,7 +1738,7 @@
                             "cachedTexturePath": "",
                             "editorPos": [
                                 0.0,
-                                -308.7000732421875
+                                -579.9501342773438
                             ],
                             "forceOriginalPrimitive": true,
                             "hasCachedMaterial": true,
@@ -1784,8 +1756,8 @@
                         {
                             "count": 16000,
                             "editorPos": [
-                                254.0,
-                                -653.6000366210938
+                                361.0,
+                                -652.900146484375
                             ],
                             "id": 5137,
                             "in": {
@@ -1812,8 +1784,8 @@
                             "axis": 1,
                             "comparison": 1,
                             "editorPos": [
-                                706.0,
-                                -1085.60009765625
+                                813.0,
+                                -1084.900390625
                             ],
                             "id": 5144,
                             "in": {
@@ -1827,14 +1799,14 @@
                             },
                             "normalAxis": 1,
                             "normalComparison": 1,
-                            "normalFalloff": 0.05999999865889549,
-                            "normalThreshold": 0.8399999737739563,
+                            "normalFalloff": 0.10000000149011612,
+                            "normalThreshold": 0.7799999713897705,
                             "out": {
                                 "passed": 8657,
                                 "rejected": 8658
                             },
                             "positionFalloff": 4.0,
-                            "threshold": 160.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": true,
@@ -1844,8 +1816,8 @@
                             "axis": 1,
                             "comparison": 0,
                             "editorPos": [
-                                1025.0,
-                                -785.6000366210938
+                                1132.0,
+                                -784.9002075195313
                             ],
                             "id": 5150,
                             "in": {
@@ -1865,8 +1837,8 @@
                                 "passed": 8667,
                                 "rejected": 8668
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 290.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 330.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -1875,8 +1847,8 @@
                         {
                             "bufferDistance": -0.15000000596046448,
                             "editorPos": [
-                                1299.0,
-                                -737.6000366210938
+                                1406.0,
+                                -736.9000854492188
                             ],
                             "filterMode": 0,
                             "horizontalMargin": 1.5,
@@ -1901,9 +1873,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -1937,7 +1909,7 @@
                             "cachedTexturePath": "",
                             "editorPos": [
                                 0.0,
-                                -90.90007019042969
+                                -361.4500732421875
                             ],
                             "forceOriginalPrimitive": true,
                             "hasCachedMaterial": true,
@@ -1955,8 +1927,8 @@
                         {
                             "count": 14000,
                             "editorPos": [
-                                254.0,
-                                -317.800048828125
+                                361.0,
+                                -316.5001220703125
                             ],
                             "id": 5170,
                             "in": {
@@ -1983,8 +1955,8 @@
                             "axis": 1,
                             "comparison": 1,
                             "editorPos": [
-                                706.0,
-                                -533.8001098632813
+                                813.0,
+                                -532.5003051757813
                             ],
                             "id": 5177,
                             "in": {
@@ -1998,14 +1970,14 @@
                             },
                             "normalAxis": 1,
                             "normalComparison": 1,
-                            "normalFalloff": 0.05999999865889549,
-                            "normalThreshold": 0.800000011920929,
+                            "normalFalloff": 0.10000000149011612,
+                            "normalThreshold": 0.7799999713897705,
                             "out": {
                                 "passed": 8706,
                                 "rejected": 8707
                             },
                             "positionFalloff": 6.0,
-                            "threshold": 161.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": true,
@@ -2015,8 +1987,8 @@
                             "axis": 1,
                             "comparison": 0,
                             "editorPos": [
-                                1025.0,
-                                -383.800048828125
+                                1132.0,
+                                -382.50018310546875
                             ],
                             "id": 5183,
                             "in": {
@@ -2036,8 +2008,8 @@
                                 "passed": 8716,
                                 "rejected": 8717
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 300.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 330.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -2046,8 +2018,8 @@
                         {
                             "bufferDistance": -0.15000000596046448,
                             "editorPos": [
-                                1299.0,
-                                -359.800048828125
+                                1406.0,
+                                -358.50006103515625
                             ],
                             "filterMode": 0,
                             "horizontalMargin": 1.0,
@@ -2072,9 +2044,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -2108,7 +2080,7 @@
                             "cachedTexturePath": "",
                             "editorPos": [
                                 0.0,
-                                126.89993286132813
+                                -143.75
                             ],
                             "forceOriginalPrimitive": true,
                             "hasCachedMaterial": true,
@@ -2126,8 +2098,8 @@
                         {
                             "count": 500,
                             "editorPos": [
-                                254.0,
-                                17.99993896484375
+                                361.0,
+                                20.09991455078125
                             ],
                             "id": 5203,
                             "in": {
@@ -2154,8 +2126,8 @@
                             "axis": 1,
                             "comparison": 1,
                             "editorPos": [
-                                706.0,
-                                17.9998779296875
+                                813.0,
+                                20.09979248046875
                             ],
                             "id": 5210,
                             "in": {
@@ -2169,14 +2141,14 @@
                             },
                             "normalAxis": 1,
                             "normalComparison": 1,
-                            "normalFalloff": 0.05999999865889549,
-                            "normalThreshold": 0.8600000143051147,
+                            "normalFalloff": 0.10000000149011612,
+                            "normalThreshold": 0.7799999713897705,
                             "out": {
                                 "passed": 8755,
                                 "rejected": 8756
                             },
                             "positionFalloff": 6.0,
-                            "threshold": 163.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": true,
@@ -2186,8 +2158,8 @@
                             "axis": 1,
                             "comparison": 0,
                             "editorPos": [
-                                1025.0,
-                                17.99993896484375
+                                1132.0,
+                                20.099853515625
                             ],
                             "id": 5216,
                             "in": {
@@ -2207,8 +2179,8 @@
                                 "passed": 8765,
                                 "rejected": 8766
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 290.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 330.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -2217,8 +2189,8 @@
                         {
                             "bufferDistance": -0.15000000596046448,
                             "editorPos": [
-                                1299.0,
-                                17.99993896484375
+                                1406.0,
+                                20.0999755859375
                             ],
                             "filterMode": 0,
                             "horizontalMargin": 2.0,
@@ -2243,9 +2215,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -2279,7 +2251,7 @@
                             "cachedTexturePath": "",
                             "editorPos": [
                                 0.0,
-                                344.699951171875
+                                73.15007019042969
                             ],
                             "forceOriginalPrimitive": true,
                             "hasCachedMaterial": true,
@@ -2297,8 +2269,8 @@
                         {
                             "count": 500,
                             "editorPos": [
-                                254.0,
-                                353.7999267578125
+                                361.0,
+                                354.89996337890625
                             ],
                             "id": 5236,
                             "in": {
@@ -2325,8 +2297,8 @@
                             "axis": 1,
                             "comparison": 1,
                             "editorPos": [
-                                706.0,
-                                569.7998657226563
+                                813.0,
+                                570.89990234375
                             ],
                             "id": 5243,
                             "in": {
@@ -2340,14 +2312,14 @@
                             },
                             "normalAxis": 1,
                             "normalComparison": 1,
-                            "normalFalloff": 0.05999999865889549,
-                            "normalThreshold": 0.8600000143051147,
+                            "normalFalloff": 0.10000000149011612,
+                            "normalThreshold": 0.7799999713897705,
                             "out": {
                                 "passed": 8804,
                                 "rejected": 8805
                             },
                             "positionFalloff": 6.0,
-                            "threshold": 163.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": true,
@@ -2357,8 +2329,8 @@
                             "axis": 1,
                             "comparison": 0,
                             "editorPos": [
-                                1025.0,
-                                419.7999267578125
+                                1132.0,
+                                420.89990234375
                             ],
                             "id": 5249,
                             "in": {
@@ -2378,8 +2350,8 @@
                                 "passed": 8814,
                                 "rejected": 8815
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 290.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 330.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -2388,8 +2360,8 @@
                         {
                             "bufferDistance": -0.15000000596046448,
                             "editorPos": [
-                                1299.0,
-                                395.7999267578125
+                                1406.0,
+                                396.9000244140625
                             ],
                             "filterMode": 0,
                             "horizontalMargin": 2.0,
@@ -2414,9 +2386,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -2450,7 +2422,7 @@
                             "cachedTexturePath": "",
                             "editorPos": [
                                 0.0,
-                                562.4999389648438
+                                290.2501220703125
                             ],
                             "forceOriginalPrimitive": true,
                             "hasCachedMaterial": true,
@@ -2468,8 +2440,8 @@
                         {
                             "count": 450,
                             "editorPos": [
-                                254.0,
-                                689.5999145507813
+                                361.0,
+                                689.9000244140625
                             ],
                             "id": 5269,
                             "in": {
@@ -2496,8 +2468,8 @@
                             "axis": 1,
                             "comparison": 1,
                             "editorPos": [
-                                706.0,
-                                1121.599853515625
+                                813.0,
+                                1121.9000244140625
                             ],
                             "id": 5276,
                             "in": {
@@ -2511,14 +2483,14 @@
                             },
                             "normalAxis": 1,
                             "normalComparison": 1,
-                            "normalFalloff": 0.05999999865889549,
-                            "normalThreshold": 0.8999999761581421,
+                            "normalFalloff": 0.10000000149011612,
+                            "normalThreshold": 0.7799999713897705,
                             "out": {
                                 "passed": 8853,
                                 "rejected": 8854
                             },
                             "positionFalloff": 6.0,
-                            "threshold": 162.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": true,
@@ -2528,8 +2500,8 @@
                             "axis": 1,
                             "comparison": 0,
                             "editorPos": [
-                                1025.0,
-                                821.5999145507813
+                                1132.0,
+                                821.8999633789063
                             ],
                             "id": 5282,
                             "in": {
@@ -2549,8 +2521,8 @@
                                 "passed": 8863,
                                 "rejected": 8864
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 290.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 330.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -2559,8 +2531,8 @@
                         {
                             "bufferDistance": -0.15000000596046448,
                             "editorPos": [
-                                1299.0,
-                                773.5999145507813
+                                1406.0,
+                                773.9000854492188
                             ],
                             "filterMode": 0,
                             "horizontalMargin": 2.0,
@@ -2587,8 +2559,8 @@
                             "alignToNormal": false,
                             "deletionVolumes": [],
                             "editorPos": [
-                                1598.0,
-                                -701.4000244140625
+                                2055.0,
+                                -221.9000244140625
                             ],
                             "id": 8915,
                             "in": {
@@ -2615,8 +2587,8 @@
                             "alignToNormal": false,
                             "deletionVolumes": [],
                             "editorPos": [
-                                1598.0,
-                                -461.60003662109375
+                                1705.0,
+                                -460.40008544921875
                             ],
                             "id": 8922,
                             "in": {
@@ -2643,8 +2615,8 @@
                             "alignToNormal": true,
                             "deletionVolumes": [],
                             "editorPos": [
-                                1598.0,
-                                -221.80003356933594
+                                2055.0,
+                                18.300003051757813
                             ],
                             "id": 8929,
                             "in": {
@@ -2671,8 +2643,8 @@
                             "alignToNormal": false,
                             "deletionVolumes": [],
                             "editorPos": [
-                                1598.0,
-                                17.999969482421875
+                                1705.0,
+                                221.59999084472656
                             ],
                             "id": 8936,
                             "in": {
@@ -2699,8 +2671,8 @@
                             "alignToNormal": false,
                             "deletionVolumes": [],
                             "editorPos": [
-                                1598.0,
-                                257.79998779296875
+                                1705.0,
+                                460.4000244140625
                             ],
                             "id": 8943,
                             "in": {
@@ -2727,8 +2699,8 @@
                             "alignToNormal": true,
                             "deletionVolumes": [],
                             "editorPos": [
-                                1598.0,
-                                497.5999755859375
+                                1705.0,
+                                699.4000244140625
                             ],
                             "id": 8950,
                             "in": {
@@ -2753,8 +2725,8 @@
                         },
                         {
                             "editorPos": [
-                                1459.0,
-                                -129.800048828125
+                                1705.0,
+                                -220.0000457763672
                             ],
                             "falloff": 1.600000023841858,
                             "id": 20129,
@@ -2785,8 +2757,8 @@
                         },
                         {
                             "editorPos": [
-                                1459.0,
-                                -885.4000244140625
+                                1705.0,
+                                -902.60009765625
                             ],
                             "falloff": 0.800000011920929,
                             "id": 20142,
@@ -2816,15 +2788,17 @@
                             "type": "proximity_filter"
                         },
                         {
-                            "breakup": 0.44999998807907104,
-                            "breakupScale": 5.0,
+                            "amount": 0.44999998807907104,
+                            "breakup": 0.3499999940395355,
+                            "breakupScale": 9.0,
                             "editorPos": [
-                                254.0,
-                                1250.0
+                                0.0,
+                                507.5501708984375
                             ],
-                            "falloff": 1.100000023841858,
+                            "falloff": 1.0,
                             "id": 20155,
                             "in": {
+                                "amount": 33124,
                                 "breakup": 20164,
                                 "breakupScale": 20165,
                                 "falloff": 20163,
@@ -2838,12 +2812,42 @@
                             },
                             "inner": 2.5,
                             "layer": 3,
-                            "mode": 0,
-                            "nearObjects": [
-                                "Cedar A",
-                                "Cedar B",
-                                "Cedar C"
+                            "mode": 3,
+                            "nearObjects": [],
+                            "out": {},
+                            "radius": 9.0,
+                            "resolution": 1024,
+                            "target": "Plane",
+                            "title": "Terrain Layer Mask",
+                            "type": "terrain_layer_mask"
+                        },
+                        {
+                            "amount": 0.6000000238418579,
+                            "breakup": 0.3499999940395355,
+                            "breakupScale": 22.0,
+                            "editorPos": [
+                                0.0,
+                                767.5501708984375
                             ],
+                            "falloff": 1.0,
+                            "id": 21179,
+                            "in": {
+                                "amount": 33136,
+                                "breakup": 21180,
+                                "breakupScale": 21181,
+                                "falloff": 21182,
+                                "inner": 21183,
+                                "layer": 21184,
+                                "near": 21185,
+                                "nearObjects": 21186,
+                                "radius": 21187,
+                                "resolution": 21188,
+                                "target": 21189
+                            },
+                            "inner": 2.5,
+                            "layer": 2,
+                            "mode": 2,
+                            "nearObjects": [],
                             "out": {},
                             "radius": 9.0,
                             "resolution": 1024,
@@ -2960,7 +2964,7 @@
                             "start": 9067
                         }
                     ],
-                    "nextId": 26484,
+                    "nextId": 34053,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -3002,48 +3006,48 @@
                                     "heightMax": 100.0,
                                     "heightMin": 0.0,
                                     "invert": false,
-                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_nor_gl_4k.jpg",
-                                    "opacity": 1.0,
-                                    "slopeMax": 0.5,
-                                    "slopeMin": 0.0,
-                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_diff_4k.jpg",
-                                    "tiling": 160.0
-                                },
-                                {
-                                    "blendMode": 1,
-                                    "heightMax": 168.0,
-                                    "heightMin": 159.0,
-                                    "invert": false,
-                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_nor_gl_4k.jpg",
-                                    "opacity": 1.0,
-                                    "slopeMax": 0.5,
-                                    "slopeMin": 0.0,
-                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_diff_4k.jpg",
-                                    "tiling": 160.0
-                                },
-                                {
-                                    "blendMode": 1,
-                                    "heightMax": -9999.0,
-                                    "heightMin": -10000.0,
-                                    "invert": false,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_nor_gl_4k.jpg",
                                     "opacity": 1.0,
                                     "slopeMax": 0.5,
                                     "slopeMin": 0.0,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_diff_4k.jpg",
-                                    "tiling": 160.0
+                                    "tiling": 170.0
+                                },
+                                {
+                                    "blendMode": 0,
+                                    "heightMax": 100.0,
+                                    "heightMin": 0.0,
+                                    "invert": false,
+                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_nor_gl_4k.jpg",
+                                    "opacity": 0.8500000238418579,
+                                    "slopeMax": 0.5,
+                                    "slopeMin": 0.0,
+                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_diff_4k.jpg",
+                                    "tiling": 170.0
+                                },
+                                {
+                                    "blendMode": 0,
+                                    "heightMax": 100.0,
+                                    "heightMin": 0.0,
+                                    "invert": false,
+                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_nor_gl_4k.jpg",
+                                    "opacity": 0.8999999761581421,
+                                    "slopeMax": 0.5,
+                                    "slopeMin": 0.0,
+                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_diff_4k.jpg",
+                                    "tiling": 150.0
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 335.0,
-                                    "heightMin": 300.0,
-                                    "invert": false,
+                                    "heightMax": 236.60000610351563,
+                                    "heightMin": 235.3000030517578,
+                                    "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
                                     "opacity": 1.0,
                                     "slopeMax": 0.5,
                                     "slopeMin": 0.0,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_diff_4k.jpg",
-                                    "tiling": 160.0
+                                    "tiling": 170.0
                                 },
                                 {
                                     "blendMode": 2,
@@ -3052,16 +3056,16 @@
                                     "invert": false,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_nor_gl_4k.jpg",
                                     "opacity": 1.0,
-                                    "slopeMax": 0.3199999928474426,
-                                    "slopeMin": 0.20000000298023224,
+                                    "slopeMax": 0.4000000059604645,
+                                    "slopeMin": 0.27000001072883606,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_diff_4k.jpg",
-                                    "tiling": 120.0
+                                    "tiling": 90.0
                                 }
                             ],
                             "cachedTexturePath": "",
                             "editorPos": [
-                                50.0,
-                                150.0
+                                0.0,
+                                -526.5
                             ],
                             "forceOriginalPrimitive": false,
                             "hasCachedMaterial": true,
@@ -3078,9 +3082,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -3113,8 +3117,8 @@
                             "cachedTextureLayers": [],
                             "cachedTexturePath": "",
                             "editorPos": [
-                                50.0,
-                                260.0
+                                0.0,
+                                -308.70001220703125
                             ],
                             "forceOriginalPrimitive": true,
                             "hasCachedMaterial": true,
@@ -3132,8 +3136,8 @@
                         {
                             "count": 260,
                             "editorPos": [
-                                300.0,
-                                150.0
+                                254.0,
+                                -653.5999755859375
                             ],
                             "id": 5302,
                             "in": {
@@ -3160,8 +3164,8 @@
                             "axis": 1,
                             "comparison": 1,
                             "editorPos": [
-                                550.0,
-                                150.0
+                                706.0,
+                                -785.5999755859375
                             ],
                             "id": 5309,
                             "in": {
@@ -3182,7 +3186,7 @@
                                 "rejected": 8975
                             },
                             "positionFalloff": 6.0,
-                            "threshold": 150.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -3192,8 +3196,8 @@
                             "axis": 1,
                             "comparison": 0,
                             "editorPos": [
-                                780.0,
-                                150.0
+                                980.0,
+                                -785.5999755859375
                             ],
                             "id": 5315,
                             "in": {
@@ -3213,8 +3217,8 @@
                                 "passed": 8984,
                                 "rejected": 8985
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 400.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 630.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -3222,9 +3226,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -3257,8 +3261,8 @@
                             "cachedTextureLayers": [],
                             "cachedTexturePath": "",
                             "editorPos": [
-                                50.0,
-                                520.0
+                                0.0,
+                                -90.90000915527344
                             ],
                             "forceOriginalPrimitive": true,
                             "hasCachedMaterial": true,
@@ -3276,8 +3280,8 @@
                         {
                             "count": 1500,
                             "editorPos": [
-                                300.0,
-                                410.0
+                                254.0,
+                                -317.79998779296875
                             ],
                             "id": 5325,
                             "in": {
@@ -3304,8 +3308,8 @@
                             "axis": 1,
                             "comparison": 1,
                             "editorPos": [
-                                550.0,
-                                410.0
+                                706.0,
+                                -383.79998779296875
                             ],
                             "id": 5332,
                             "in": {
@@ -3326,7 +3330,7 @@
                                 "rejected": 9010
                             },
                             "positionFalloff": 6.0,
-                            "threshold": 156.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -3336,8 +3340,8 @@
                             "axis": 1,
                             "comparison": 0,
                             "editorPos": [
-                                780.0,
-                                410.0
+                                980.0,
+                                -383.79998779296875
                             ],
                             "id": 5338,
                             "in": {
@@ -3357,8 +3361,8 @@
                                 "passed": 9019,
                                 "rejected": 9020
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 380.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 630.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -3366,9 +3370,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -3401,8 +3405,8 @@
                             "cachedTextureLayers": [],
                             "cachedTexturePath": "",
                             "editorPos": [
-                                50.0,
-                                780.0
+                                0.0,
+                                126.89999389648438
                             ],
                             "forceOriginalPrimitive": true,
                             "hasCachedMaterial": true,
@@ -3420,8 +3424,8 @@
                         {
                             "count": 1500,
                             "editorPos": [
-                                300.0,
-                                670.0
+                                254.0,
+                                18.0
                             ],
                             "id": 5348,
                             "in": {
@@ -3448,8 +3452,8 @@
                             "axis": 1,
                             "comparison": 1,
                             "editorPos": [
-                                550.0,
-                                670.0
+                                706.0,
+                                18.0
                             ],
                             "id": 5355,
                             "in": {
@@ -3470,7 +3474,7 @@
                                 "rejected": 9045
                             },
                             "positionFalloff": 6.0,
-                            "threshold": 156.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -3480,8 +3484,8 @@
                             "axis": 1,
                             "comparison": 0,
                             "editorPos": [
-                                780.0,
-                                670.0
+                                980.0,
+                                18.0
                             ],
                             "id": 5361,
                             "in": {
@@ -3501,8 +3505,8 @@
                                 "passed": 9054,
                                 "rejected": 9055
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 380.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 630.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -3510,9 +3514,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                0.8910890817642212,
-                                0.5617096424102783,
-                                0.5617096424102783
+                                1.0,
+                                1.0,
+                                1.0
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -3545,8 +3549,8 @@
                             "cachedTextureLayers": [],
                             "cachedTexturePath": "",
                             "editorPos": [
-                                50.0,
-                                1040.0
+                                0.0,
+                                344.70001220703125
                             ],
                             "forceOriginalPrimitive": true,
                             "hasCachedMaterial": true,
@@ -3564,8 +3568,8 @@
                         {
                             "count": 1200,
                             "editorPos": [
-                                300.0,
-                                930.0
+                                254.0,
+                                353.79998779296875
                             ],
                             "id": 5371,
                             "in": {
@@ -3592,8 +3596,8 @@
                             "axis": 1,
                             "comparison": 1,
                             "editorPos": [
-                                550.0,
-                                930.0
+                                706.0,
+                                419.79998779296875
                             ],
                             "id": 5378,
                             "in": {
@@ -3614,7 +3618,7 @@
                                 "rejected": 9080
                             },
                             "positionFalloff": 6.0,
-                            "threshold": 156.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -3624,8 +3628,8 @@
                             "axis": 1,
                             "comparison": 0,
                             "editorPos": [
-                                780.0,
-                                930.0
+                                980.0,
+                                419.79998779296875
                             ],
                             "id": 5384,
                             "in": {
@@ -3645,8 +3649,8 @@
                                 "passed": 9089,
                                 "rejected": 9090
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 380.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 630.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -3656,8 +3660,8 @@
                             "alignToNormal": true,
                             "deletionVolumes": [],
                             "editorPos": [
-                                1100.0,
-                                150.0
+                                1254.0,
+                                -461.6000061035156
                             ],
                             "id": 9109,
                             "in": {
@@ -3684,8 +3688,8 @@
                             "alignToNormal": true,
                             "deletionVolumes": [],
                             "editorPos": [
-                                1100.0,
-                                410.0
+                                1254.0,
+                                -221.8000030517578
                             ],
                             "id": 9116,
                             "in": {
@@ -3712,8 +3716,8 @@
                             "alignToNormal": true,
                             "deletionVolumes": [],
                             "editorPos": [
-                                1100.0,
-                                670.0
+                                1254.0,
+                                18.0
                             ],
                             "id": 9123,
                             "in": {
@@ -3740,8 +3744,8 @@
                             "alignToNormal": true,
                             "deletionVolumes": [],
                             "editorPos": [
-                                1100.0,
-                                930.0
+                                1254.0,
+                                257.79998779296875
                             ],
                             "id": 9130,
                             "in": {
@@ -3808,7 +3812,7 @@
                             "start": 20176
                         }
                     ],
-                    "nextId": 26484,
+                    "nextId": 34053,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -3850,48 +3854,48 @@
                                     "heightMax": 100.0,
                                     "heightMin": 0.0,
                                     "invert": false,
-                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_nor_gl_4k.jpg",
-                                    "opacity": 1.0,
-                                    "slopeMax": 0.5,
-                                    "slopeMin": 0.0,
-                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_diff_4k.jpg",
-                                    "tiling": 160.0
-                                },
-                                {
-                                    "blendMode": 1,
-                                    "heightMax": 168.0,
-                                    "heightMin": 159.0,
-                                    "invert": false,
-                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_nor_gl_4k.jpg",
-                                    "opacity": 1.0,
-                                    "slopeMax": 0.5,
-                                    "slopeMin": 0.0,
-                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_diff_4k.jpg",
-                                    "tiling": 160.0
-                                },
-                                {
-                                    "blendMode": 1,
-                                    "heightMax": -9999.0,
-                                    "heightMin": -10000.0,
-                                    "invert": false,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_nor_gl_4k.jpg",
                                     "opacity": 1.0,
                                     "slopeMax": 0.5,
                                     "slopeMin": 0.0,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_diff_4k.jpg",
-                                    "tiling": 160.0
+                                    "tiling": 170.0
+                                },
+                                {
+                                    "blendMode": 0,
+                                    "heightMax": 100.0,
+                                    "heightMin": 0.0,
+                                    "invert": false,
+                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_nor_gl_4k.jpg",
+                                    "opacity": 0.8500000238418579,
+                                    "slopeMax": 0.5,
+                                    "slopeMin": 0.0,
+                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_diff_4k.jpg",
+                                    "tiling": 170.0
+                                },
+                                {
+                                    "blendMode": 0,
+                                    "heightMax": 100.0,
+                                    "heightMin": 0.0,
+                                    "invert": false,
+                                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_nor_gl_4k.jpg",
+                                    "opacity": 0.8999999761581421,
+                                    "slopeMax": 0.5,
+                                    "slopeMin": 0.0,
+                                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_diff_4k.jpg",
+                                    "tiling": 150.0
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 335.0,
-                                    "heightMin": 300.0,
-                                    "invert": false,
+                                    "heightMax": 236.60000610351563,
+                                    "heightMin": 235.3000030517578,
+                                    "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
                                     "opacity": 1.0,
                                     "slopeMax": 0.5,
                                     "slopeMin": 0.0,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_diff_4k.jpg",
-                                    "tiling": 160.0
+                                    "tiling": 170.0
                                 },
                                 {
                                     "blendMode": 2,
@@ -3900,16 +3904,16 @@
                                     "invert": false,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_nor_gl_4k.jpg",
                                     "opacity": 1.0,
-                                    "slopeMax": 0.3199999928474426,
-                                    "slopeMin": 0.20000000298023224,
+                                    "slopeMax": 0.4000000059604645,
+                                    "slopeMin": 0.27000001072883606,
                                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_diff_4k.jpg",
-                                    "tiling": 120.0
+                                    "tiling": 90.0
                                 }
                             ],
                             "cachedTexturePath": "",
                             "editorPos": [
                                 0.0,
-                                -199.8000030517578
+                                -199.70001220703125
                             ],
                             "forceOriginalPrimitive": false,
                             "hasCachedMaterial": true,
@@ -3926,9 +3930,9 @@
                         },
                         {
                             "cachedMatColor": [
-                                1.0,
-                                0.41590696573257446,
-                                0.09240925312042236
+                                0.8500000238418579,
+                                0.949999988079071,
+                                0.6000000238418579
                             ],
                             "cachedMatOffset": [
                                 0.0,
@@ -3975,7 +3979,7 @@
                             "cachedTexturePath": "",
                             "editorPos": [
                                 0.0,
-                                18.0
+                                17.899993896484375
                             ],
                             "forceOriginalPrimitive": true,
                             "hasCachedMaterial": true,
@@ -3991,10 +3995,10 @@
                             "type": "scene_object"
                         },
                         {
-                            "count": 3000000,
+                            "count": 10000000,
                             "editorPos": [
-                                233.413330078125,
-                                -218.5221405029297
+                                254.0,
+                                -149.66107177734375
                             ],
                             "id": 523,
                             "in": {
@@ -4020,8 +4024,8 @@
                         {
                             "bufferDistance": -0.07999999821186066,
                             "editorPos": [
-                                1299.0,
-                                -170.74642944335938
+                                1321.586669921875,
+                                -170.77320861816406
                             ],
                             "filterMode": 0,
                             "horizontalMargin": 0.0,
@@ -4048,8 +4052,8 @@
                             "axis": 1,
                             "comparison": 1,
                             "editorPos": [
-                                711.718505859375,
-                                -228.16372680664063
+                                705.586669921875,
+                                -257.48187255859375
                             ],
                             "id": 812,
                             "in": {
@@ -4063,14 +4067,14 @@
                             },
                             "normalAxis": 1,
                             "normalComparison": 1,
-                            "normalFalloff": 0.05000000074505806,
-                            "normalThreshold": 0.8799999952316284,
+                            "normalFalloff": 0.10000000149011612,
+                            "normalThreshold": 0.8399999737739563,
                             "out": {
                                 "passed": 9168,
                                 "rejected": 9169
                             },
                             "positionFalloff": 8.0,
-                            "threshold": 158.0,
+                            "threshold": 0.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": true,
@@ -4080,8 +4084,8 @@
                             "axis": 1,
                             "comparison": 0,
                             "editorPos": [
-                                1025.0,
-                                -182.89999389648438
+                                1044.586669921875,
+                                -182.84999084472656
                             ],
                             "id": 817,
                             "in": {
@@ -4101,8 +4105,8 @@
                                 "passed": 9178,
                                 "rejected": 9179
                             },
-                            "positionFalloff": 40.0,
-                            "threshold": 330.0,
+                            "positionFalloff": 45.0,
+                            "threshold": 355.0,
                             "title": "Filter Points",
                             "type": "filter_points",
                             "useNormalFilter": false,
@@ -4110,17 +4114,10 @@
                         },
                         {
                             "alignToNormal": false,
-                            "deletionVolumes": [
-                                {
-                                    "radius": 2.4741950035095215,
-                                    "x": 564.1448974609375,
-                                    "y": 301.3960266113281,
-                                    "z": -261.04425048828125
-                                }
-                            ],
+                            "deletionVolumes": [],
                             "editorPos": [
-                                1597.09912109375,
-                                -112.7464370727539
+                                2030.586669921875,
+                                -112.7732162475586
                             ],
                             "id": 9191,
                             "in": {
@@ -4145,8 +4142,8 @@
                         },
                         {
                             "editorPos": [
-                                1459.0,
-                                59.253570556640625
+                                1620.586669921875,
+                                -202.77320861816406
                             ],
                             "falloff": 1.0,
                             "id": 20167,
@@ -4201,6 +4198,8 @@
             "inheritScale": true,
             "isVisible": true,
             "material": {
+                "autumn": 0.0,
+                "autumnHue": 0.30000001192092896,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -4238,62 +4237,67 @@
             "textureLayers": [
                 {
                     "blendMode": 0,
-                    "displacementMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_disp_4k.jpg",
+                    "breakRepetition": true,
+                    "displacementMapPath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_disp_4k.jpg",
                     "displacementScale": 0.05000000074505806,
                     "heightMax": 100.0,
                     "heightMin": 0.0,
-                    "invert": false,
-                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_nor_gl_4k.jpg",
-                    "opacity": 1.0,
-                    "slopeMax": 0.5,
-                    "slopeMin": 0.0,
-                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_diff_4k.jpg",
-                    "tiling": 160.0
-                },
-                {
-                    "blendMode": 1,
-                    "displacementMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_disp_4k.jpg",
-                    "displacementScale": 0.05000000074505806,
-                    "heightMax": 168.0,
-                    "heightMin": 159.0,
-                    "invert": false,
-                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_nor_gl_4k.jpg",
-                    "opacity": 1.0,
-                    "slopeMax": 0.5,
-                    "slopeMin": 0.0,
-                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_diff_4k.jpg",
-                    "tiling": 160.0
-                },
-                {
-                    "blendMode": 1,
-                    "displacementMapPath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_disp_4k.jpg",
-                    "displacementScale": 0.05000000074505806,
-                    "heightMax": -9999.0,
-                    "heightMin": -10000.0,
                     "invert": false,
                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_nor_gl_4k.jpg",
                     "opacity": 1.0,
                     "slopeMax": 0.5,
                     "slopeMin": 0.0,
                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\forest_leaves_04\\forest_leaves_04_diff_4k.jpg",
-                    "tiling": 160.0
+                    "tiling": 170.0
+                },
+                {
+                    "blendMode": 0,
+                    "breakRepetition": true,
+                    "displacementMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_disp_4k.jpg",
+                    "displacementScale": 0.05000000074505806,
+                    "heightMax": 100.0,
+                    "heightMin": 0.0,
+                    "invert": false,
+                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_nor_gl_4k.jpg",
+                    "opacity": 0.8500000238418579,
+                    "slopeMax": 0.5,
+                    "slopeMin": 0.0,
+                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\forrest_ground_01\\forrest_ground_01_diff_4k.jpg",
+                    "tiling": 170.0
+                },
+                {
+                    "blendMode": 0,
+                    "breakRepetition": true,
+                    "displacementMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_disp_4k.jpg",
+                    "displacementScale": 0.05000000074505806,
+                    "heightMax": 100.0,
+                    "heightMin": 0.0,
+                    "invert": false,
+                    "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_nor_gl_4k.jpg",
+                    "opacity": 0.8999999761581421,
+                    "slopeMax": 0.5,
+                    "slopeMin": 0.0,
+                    "texturePath": "Assets\\Textures\\Ultimate_Scene\\brown_mud_leaves_01\\brown_mud_leaves_01_diff_4k.jpg",
+                    "tiling": 150.0
                 },
                 {
                     "blendMode": 1,
+                    "breakRepetition": true,
                     "displacementMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_disp_4k.jpg",
                     "displacementScale": 0.05000000074505806,
-                    "heightMax": 335.0,
-                    "heightMin": 300.0,
-                    "invert": false,
+                    "heightMax": 236.60000610351563,
+                    "heightMin": 235.3000030517578,
+                    "invert": true,
                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
                     "opacity": 1.0,
                     "slopeMax": 0.5,
                     "slopeMin": 0.0,
                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_diff_4k.jpg",
-                    "tiling": 160.0
+                    "tiling": 170.0
                 },
                 {
                     "blendMode": 2,
+                    "breakRepetition": true,
                     "displacementMapPath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_disp_4k.jpg",
                     "displacementScale": 0.05000000074505806,
                     "heightMax": 100.0,
@@ -4301,10 +4305,10 @@
                     "invert": false,
                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_nor_gl_4k.jpg",
                     "opacity": 1.0,
-                    "slopeMax": 0.3199999928474426,
-                    "slopeMin": 0.20000000298023224,
+                    "slopeMax": 0.4000000059604645,
+                    "slopeMin": 0.27000001072883606,
                     "texturePath": "Assets\\Textures\\Ultimate_Scene\\mossy_rock\\mossy_rock_diff_4k.jpg",
-                    "tiling": 120.0
+                    "tiling": 90.0
                 }
             ],
             "texturePath": "",
@@ -4329,25 +4333,47 @@
         {
             "components": [
                 {
-                    "eyeHeight": 1.7000000476837158,
+                    "accelerationTime": 0.10000000149011612,
+                    "airControl": 0.3499999940395355,
+                    "brakingTime": 0.07999999821186066,
+                    "cameraSmoothing": 1.0,
+                    "crouchHeight": 0.6000000238418579,
+                    "crouchMultiplier": 0.5,
+                    "eyeHeight": 3.8499999046325684,
                     "gravity": 15.0,
+                    "headBob": 0.30000001192092896,
                     "jumpForce": 6.0,
+                    "maxSlopeAngle": 55.0,
                     "moveSpeed": 25.0,
+                    "radius": 0.30000001192092896,
+                    "sprintMultiplier": 2.5,
+                    "steepClimbHeight": 3.0,
+                    "stepHeight": 0.4000000059604645,
                     "turnSpeed": 0.15000000596046448,
                     "type": "Player"
                 },
                 {
                     "height": 2.5500001907348633,
+                    "isTrigger": false,
+                    "offset": [
+                        0.0,
+                        0.0,
+                        0.0
+                    ],
                     "radius": 0.30000001192092896,
                     "type": "CapsuleCollider"
                 },
                 {
-                    "bodyType": 2,
+                    "bodyType": 1,
                     "friction": 0.20000000298023224,
                     "lockRotation": true,
                     "mass": 80.0,
                     "restitution": 0.0,
                     "type": "RigidBody"
+                },
+                {
+                    "filepath": "Assets\\scripts\\freecam.lua",
+                    "type": "LuaScriptComponent"
                 }
             ],
             "inheritScale": true,
@@ -4361,9 +4387,9 @@
             "texturePath": "",
             "transform": {
                 "position": [
-                    3.8253061771392822,
-                    266.8168029785156,
-                    -327.42266845703125
+                    284.2007141113281,
+                    236.24884033203125,
+                    112.28919219970703
                 ],
                 "rotation": [
                     -0.0,
@@ -4381,6 +4407,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.800000011920929,
+                "autumnHue": 0.4000000059604645,
                 "frameJitter": [
                     0.0,
                     0.0,
@@ -4393,9 +4421,9 @@
                     1.0
                 ],
                 "material.baseColor": [
-                    1.0,
-                    0.41590696573257446,
-                    0.09240925312042236,
+                    0.8500000238418579,
+                    0.949999988079071,
+                    0.6000000238418579,
                     1.0
                 ],
                 "material.diffuseMap": "Assets\\Models\\High Quality Grass\\free grass.png",
@@ -4429,6 +4457,7 @@
             "textureLayers": [
                 {
                     "blendMode": 0,
+                    "breakRepetition": false,
                     "displacementMapPath": "",
                     "displacementScale": 0.05000000074505806,
                     "heightMax": 100.0,
@@ -4465,6 +4494,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.6200000047683716,
+                "autumnHue": 0.11999999731779099,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -4479,9 +4510,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -4532,6 +4563,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.44999998807907104,
+                "autumnHue": 0.41999998688697815,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -4546,9 +4579,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -4599,6 +4632,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.8500000238418579,
+                "autumnHue": 0.2800000011920929,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -4613,9 +4648,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -4666,6 +4701,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.75,
+                "autumnHue": 0.550000011920929,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -4680,9 +4717,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -4733,6 +4770,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.6000000238418579,
+                "autumnHue": 0.4000000059604645,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -4747,9 +4786,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -4800,6 +4839,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.0,
+                "autumnHue": 0.30000001192092896,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -4814,9 +4855,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -4867,6 +4908,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.0,
+                "autumnHue": 0.30000001192092896,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -4881,9 +4924,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -4934,6 +4977,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.0,
+                "autumnHue": 0.30000001192092896,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -4948,9 +4993,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -5001,6 +5046,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.0,
+                "autumnHue": 0.30000001192092896,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -5015,9 +5062,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -5068,6 +5115,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.0,
+                "autumnHue": 0.30000001192092896,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -5082,9 +5131,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -5135,6 +5184,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.0,
+                "autumnHue": 0.30000001192092896,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -5149,9 +5200,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -5202,6 +5253,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.0,
+                "autumnHue": 0.30000001192092896,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -5216,9 +5269,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -5269,6 +5322,8 @@
             "inheritScale": true,
             "isVisible": false,
             "material": {
+                "autumn": 0.0,
+                "autumnHue": 0.30000001192092896,
                 "foliageRadius": 0.0,
                 "frameJitter": [
                     0.0,
@@ -5283,9 +5338,9 @@
                     0.0
                 ],
                 "material.baseColor": [
-                    0.8910890817642212,
-                    0.5617096424102783,
-                    0.5617096424102783,
+                    1.0,
+                    1.0,
+                    1.0,
                     1.0
                 ],
                 "material.offset": [
@@ -5894,6 +5949,8 @@
             "inheritScale": true,
             "isVisible": true,
             "material": {
+                "autumn": 0.0,
+                "autumnHue": 0.30000001192092896,
                 "material.ambientColor": [
                     0.0,
                     0.0,
@@ -5934,6 +5991,7 @@
             "textureLayers": [
                 {
                     "blendMode": 0,
+                    "breakRepetition": false,
                     "displacementMapPath": "",
                     "displacementScale": 0.05000000074505806,
                     "heightMax": 100.0,
@@ -5950,13 +6008,300 @@
             "texturePath": "",
             "transform": {
                 "position": [
-                    5.838084697723389,
-                    265.1639404296875,
-                    -319.00775146484375
+                    276.0,
+                    238.8000030517578,
+                    101.0
                 ],
                 "rotation": [
                     -90.0,
                     135.075439453125,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            }
+        },
+        {
+            "components": [
+                {
+                    "clipPath": "Forest_Ambience.mp3",
+                    "loop": true,
+                    "maxDistance": 50.0,
+                    "minDistance": 1.0,
+                    "pitch": 1.0,
+                    "playOnStart": true,
+                    "spatial": false,
+                    "type": "AudioSource",
+                    "volume": 0.3499999940395355
+                }
+            ],
+            "inheritScale": true,
+            "isVisible": true,
+            "modelPath": "",
+            "name": "Audio_Forest_Ambience",
+            "normalMapPath": "",
+            "parent": "",
+            "parentIndex": -1,
+            "primitiveType": "",
+            "texturePath": "",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            }
+        },
+        {
+            "components": [
+                {
+                    "clipPath": "park_wind.mp3",
+                    "loop": true,
+                    "maxDistance": 50.0,
+                    "minDistance": 1.0,
+                    "pitch": 1.0,
+                    "playOnStart": true,
+                    "spatial": false,
+                    "type": "AudioSource",
+                    "volume": 0.25
+                }
+            ],
+            "inheritScale": true,
+            "isVisible": true,
+            "modelPath": "",
+            "name": "Audio_Wind",
+            "normalMapPath": "",
+            "parent": "",
+            "parentIndex": -1,
+            "primitiveType": "",
+            "texturePath": "",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            }
+        },
+        {
+            "components": [
+                {
+                    "clipPath": "park_birds.mp3",
+                    "loop": true,
+                    "maxDistance": 50.0,
+                    "minDistance": 1.0,
+                    "pitch": 1.0,
+                    "playOnStart": true,
+                    "spatial": false,
+                    "type": "AudioSource",
+                    "volume": 0.25
+                }
+            ],
+            "inheritScale": true,
+            "isVisible": true,
+            "modelPath": "",
+            "name": "Audio_Birds",
+            "normalMapPath": "",
+            "parent": "",
+            "parentIndex": -1,
+            "primitiveType": "",
+            "texturePath": "",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            }
+        },
+        {
+            "components": [
+                {
+                    "clipPath": "park_river.mp3",
+                    "loop": true,
+                    "maxDistance": 250.0,
+                    "minDistance": 25.0,
+                    "pitch": 1.0,
+                    "playOnStart": true,
+                    "spatial": true,
+                    "type": "AudioSource",
+                    "volume": 1.0
+                }
+            ],
+            "inheritScale": true,
+            "isVisible": true,
+            "modelPath": "",
+            "name": "Audio_River_Spawn",
+            "normalMapPath": "",
+            "parent": "",
+            "parentIndex": -1,
+            "primitiveType": "",
+            "texturePath": "",
+            "transform": {
+                "position": [
+                    262.0,
+                    216.0,
+                    212.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            }
+        },
+        {
+            "components": [
+                {
+                    "clipPath": "park_river.mp3",
+                    "loop": true,
+                    "maxDistance": 250.0,
+                    "minDistance": 25.0,
+                    "pitch": 0.949999988079071,
+                    "playOnStart": true,
+                    "spatial": true,
+                    "type": "AudioSource",
+                    "volume": 1.0
+                }
+            ],
+            "inheritScale": true,
+            "isVisible": true,
+            "modelPath": "",
+            "name": "Audio_River_Mid",
+            "normalMapPath": "",
+            "parent": "",
+            "parentIndex": -1,
+            "primitiveType": "",
+            "texturePath": "",
+            "transform": {
+                "position": [
+                    200.0,
+                    196.0,
+                    443.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            }
+        },
+        {
+            "components": [
+                {
+                    "clipPath": "park_river.mp3",
+                    "loop": true,
+                    "maxDistance": 250.0,
+                    "minDistance": 25.0,
+                    "pitch": 1.0499999523162842,
+                    "playOnStart": true,
+                    "spatial": true,
+                    "type": "AudioSource",
+                    "volume": 1.0
+                }
+            ],
+            "inheritScale": true,
+            "isVisible": true,
+            "modelPath": "",
+            "name": "Audio_River_West",
+            "normalMapPath": "",
+            "parent": "",
+            "parentIndex": -1,
+            "primitiveType": "",
+            "texturePath": "",
+            "transform": {
+                "position": [
+                    116.0,
+                    177.0,
+                    906.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            }
+        },
+        {
+            "components": [
+                {
+                    "clipPath": "park_river.mp3",
+                    "loop": true,
+                    "maxDistance": 500.0,
+                    "minDistance": 120.0,
+                    "pitch": 0.800000011920929,
+                    "playOnStart": true,
+                    "spatial": true,
+                    "type": "AudioSource",
+                    "volume": 0.5
+                }
+            ],
+            "inheritScale": true,
+            "isVisible": true,
+            "modelPath": "",
+            "name": "Audio_Lake",
+            "normalMapPath": "",
+            "parent": "",
+            "parentIndex": -1,
+            "primitiveType": "",
+            "texturePath": "",
+            "transform": {
+                "position": [
+                    380.0,
+                    235.0,
+                    -60.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
                     0.0
                 ],
                 "scale": [

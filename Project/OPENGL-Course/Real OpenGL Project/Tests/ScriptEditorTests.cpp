@@ -18,8 +18,15 @@
 #include "Scene/BoxCollider.h"
 #include "Lighting/LightObject.h"
 #include "Lighting/PointLight.h"
+#include "Procedural/TerrainChunks.h"
+#include "Procedural/PerlinNoiseGenerator.h"
+#include "Rendering/PrimitiveGenerator.h"
+#include <thread>
+#include <chrono>
 #include "Editor/ScriptAnalysis.h"
 #include "Editor/ScriptReference.h"
+#include "Scene/Player.h"
+#include "Scene/RigidBody.h"
 
 // Script Editor: Lua API metadata, type inference, completion and the compiler's diagnostics.
 
@@ -187,6 +194,137 @@ TEST_CASE("ScriptApi - nested writes reach the object (transform.rotation.x = ..
 	CHECK(lamp->GetPositionPtr()->z == doctest::Approx(4.0f));
 	CHECK(lua["dtSeen"].get<float>() == doctest::Approx(0.5f));
 	CHECK(lua["framesSeen"].get<int>() == 1);
+}
+
+TEST_CASE("TerrainChunks - neighbouring chunks share their border exactly")
+{
+	TerrainChunkRequest r;
+	r.resolution = 65;
+	r.amplitude = 400.0f; r.frequency = 0.5f; r.octaves = 8; r.persistence = 0.45f; r.ridged = true; r.seed = 109387;
+	r.skirtDepth = 0.0f;
+	TerrainChunkRequest right = r;
+	right.chunkX = 1;
+	MeshData a = TerrainChunks::Build(r);
+	MeshData b = TerrainChunks::Build(right);
+	const int n = r.resolution;
+	REQUIRE(a.GetVertexCount() == n * n);
+	float maxHeightGap = 0.0f, maxNormalGap = 0.0f, maxUvGap = 0.0f, heightRange = 0.0f;
+	for (int z = 0; z < n; z++)
+	{
+		const float* va = &a.vertices[(size_t)(z * n + n - 1) * 14]; // a: x = max
+		const float* vb = &b.vertices[(size_t)(z * n) * 14];         // b: x = 0
+		maxHeightGap = std::max(maxHeightGap, std::abs(va[1] - vb[1]));
+		maxUvGap = std::max(maxUvGap, std::abs(va[3] - vb[3]) + std::abs(va[4] - vb[4]));
+		for (int c = 5; c < 8; c++) maxNormalGap = std::max(maxNormalGap, std::abs(va[c] - vb[c]));
+		heightRange = std::max(heightRange, std::abs(va[1]));
+	}
+	MESSAGE("border: height gap " << maxHeightGap << " (heights up to " << heightRange << "), normal gap " << maxNormalGap << ", uv gap " << maxUvGap);
+	CHECK(heightRange > 1.0f);          // real terrain, not a flat plane
+	CHECK(maxHeightGap < 1e-3f);
+	CHECK(maxNormalGap < 1e-4f);
+	CHECK(maxUvGap < 1e-5f);
+
+	// Chunk 0, 0 is the Perlin node's own displacement of a flat -1..1 plane
+	PerlinNoiseGenerator gen;
+	gen.SetAmplitude(r.amplitude); gen.SetFrequency(r.frequency); gen.SetOctaves(r.octaves);
+	gen.SetPersistence(r.persistence); gen.SetRidged(r.ridged); gen.SetSeed(r.seed); gen.SetOffset(0.0f, 0.0f);
+	MeshData flat = PrimitiveGenerator::GetPlaneData(n - 1, n - 1);
+	MeshData node = gen.Generate(&flat);
+	float maxNodeGap = 0.0f;
+	for (int i = 0; i < n * n; i++) maxNodeGap = std::max(maxNodeGap, std::abs(node.vertices[(size_t)i * 14 + 1] - a.vertices[(size_t)i * 14 + 1]));
+	MESSAGE("chunk 0,0 vs Perlin node: " << maxNodeGap);
+	CHECK(maxNodeGap < 1e-3f);
+}
+
+TEST_CASE("TerrainChunks - a script builds, spawns and destroys chunks")
+{
+	ReadyEngine();
+	sol::state& lua = ScriptEngine::GetInstance().GetState();
+	SceneManager scene;
+	ScopedSceneManagerScope scope(&scene);
+	GameObject* plane = new GameObject("ChunkTemplate");
+	plane->GetTransform().SetScale(glm::vec3(1000.0f, 1.0f, 1000.0f));
+	scene.AddObject(plane);
+
+	sol::protected_function_result r = lua.safe_script(R"(
+		local plane = Scene.Find("ChunkTemplate")
+		chunkW = Terrain.ChunkSize(plane).x
+		testJob = Terrain.BuildChunk{ template = plane, x = 1, z = -1, resolution = 33, amplitude = 50 }
+	)", sol::script_pass_on_error);
+	std::string err; if (!r.valid()) { sol::error e = r; err = e.what(); }
+	INFO(err);
+	REQUIRE(r.valid());
+	CHECK(lua["chunkW"].get<float>() == doctest::Approx(2000.0f));
+	for (int i = 0; i < 500 && !lua.safe_script("return testJob.ready").get<bool>(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	REQUIRE(lua.safe_script("return testJob.ready").get<bool>());
+	REQUIRE(lua.safe_script("spawned = testJob:Spawn('Terrain_Chunk_1_-1', false) return spawned ~= nil").get<bool>());
+	CHECK(scene.FindObject("Terrain_Chunk_1_-1") == nullptr);          // deferred
+	ScriptEngine::GetInstance().FlushDeferred(scene);
+	GameObject* chunk = scene.FindObject("Terrain_Chunk_1_-1");
+	REQUIRE(chunk != nullptr);
+	CHECK(chunk->GetTransform().GetPosition().x == doctest::Approx(2000.0f));
+	CHECK(chunk->GetTransform().GetPosition().z == doctest::Approx(-2000.0f));
+	CHECK_FALSE(chunk->GetSaveInScene());
+	lua.safe_script("Scene.Destroy(spawned)");
+	ScriptEngine::GetInstance().FlushDeferred(scene);
+	CHECK(scene.FindObject("Terrain_Chunk_1_-1") == nullptr);
+}
+
+TEST_CASE("ScriptAnalysis - infinite_terrain.lua compiles cleanly")
+{
+	ReadyEngine();
+	std::ifstream f("Assets/scripts/infinite_terrain.lua");
+	REQUIRE(f.is_open());
+	std::stringstream ss; ss << f.rdbuf();
+	ScriptAnalysis::Environment env = TestEnv();
+	ScriptAnalysis::DocumentModel doc;
+	doc.Build(ss.str(), &env);
+	auto res = ScriptAnalysis::Compile(ss.str(), "infinite_terrain.lua", doc);
+	INFO(Dump(res));
+	CHECK(res.errors == 0);
+	CHECK(res.warnings == 0);
+	sol::state& lua = ScriptEngine::GetInstance().GetState();
+	CHECK(lua.load(ss.str()).valid());
+}
+
+TEST_CASE("freecam.lua - compiles cleanly; the player's look and movement switch are scriptable")
+{
+	ReadyEngine();
+	std::ifstream f("Assets/scripts/freecam.lua");
+	REQUIRE(f.is_open());
+	std::stringstream ss; ss << f.rdbuf();
+	ScriptAnalysis::Environment env = TestEnv();
+	ScriptAnalysis::DocumentModel doc;
+	doc.Build(ss.str(), &env);
+	auto res = ScriptAnalysis::Compile(ss.str(), "freecam.lua", doc);
+	INFO(Dump(res));
+	CHECK(res.errors == 0);
+	CHECK(res.warnings == 0);
+
+	SceneManager scene;
+	ScopedSceneManagerScope scope(&scene);
+	GameObject* go = new GameObject("FreecamPlayer");
+	Player* player = go->AddComponent<Player>();
+	RigidBody* body = go->AddComponent<RigidBody>();
+	scene.AddObject(go);
+	sol::state& lua = ScriptEngine::GetInstance().GetState();
+	sol::protected_function_result r = lua.safe_script(R"(
+		local go = Scene.Find("FreecamPlayer")
+		local p = go:GetPlayer()
+		assert(p.controlsMovement == true, "walks by default")
+		p.controlsMovement = false
+		local f = p.forward
+		assert(math.abs(f:Length() - 1) < 1e-4, "forward is a unit vector")
+		local right = f:Cross(vec3(0, 1, 0)):Normalized()
+		assert(math.abs(right:Dot(f)) < 1e-4, "right is across")
+		go:GetRigidBody().type = BodyType.Kinematic
+		assert(Input.WasKeyPressed(Input.KEY_F) == false, "no press on the first query")
+	)", sol::script_pass_on_error);
+	std::string err; if (!r.valid()) { sol::error e = r; err = e.what(); }
+	INFO(err);
+	REQUIRE(r.valid());
+	CHECK_FALSE(player->GetControlsMovement());
+	CHECK(body->GetType() == RigidBody::BodyType::Kinematic);
 }
 
 TEST_CASE("ScriptAnalysis - type inference follows member chains, calls and locals")

@@ -7,6 +7,7 @@
 #include "Rendering/Shader.h"
 
 struct GraphicsSettings;
+class CloudVolume;
 
 // Uniform block binding point of CloudShadowBlock (Shader::CompileProgram binds every program to it)
 constexpr GLuint CLOUD_SHADOW_UBO_BINDING = 6;
@@ -26,7 +27,7 @@ public:
 	void Init();
 	// toSun: unit direction toward the sun. renderQuad draws a fullscreen quad.
 	void Update(const glm::vec3& cameraPos, const glm::vec3& toSun, const GraphicsSettings& gs,
-		GLuint shapeNoise, GLuint detailNoise, float time, const std::function<void()>& renderQuad);
+		const CloudVolume& clouds, float time, const std::function<void()>& renderQuad);
 	void Shutdown();
 
 	GLuint GetTexture() const { return texture; }
@@ -35,11 +36,12 @@ public:
 private:
 	struct Block {
 		glm::vec4 area; // xy: corner (world xz), z: size, w: 1 = on
-		glm::vec4 sun;  // xy: toSun.xz / toSun.y, z: strength
+		glm::vec4 sun;  // xy: toSun.xz / toSun.y, z: strength, w: how much of the sun the camera sees (written on the GPU)
 	};
 	void UploadHeader(const Block& block);
 
 	Shader shader;
 	GLuint fbo = 0, texture = 0, ubo = 0;
+	GLuint sunFbo = 0, sunTexture = 0; // 1 x 1
 	bool active = false;
 };

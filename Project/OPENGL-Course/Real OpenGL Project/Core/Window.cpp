@@ -57,7 +57,9 @@ int Window::Initialise()
 	glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
 	// forward compatible
 	glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
-	glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, GL_TRUE); // ENABLE DEBUG CONTEXT
+#ifdef _DEBUG
+	glfwWindowHint(GLFW_OPENGL_DEBUG_CONTEXT, GL_TRUE); // Every call checked and reported (slow)
+#endif
 
 	// start window maximized
 	glfwWindowHint(GLFW_MAXIMIZED, GLFW_TRUE);

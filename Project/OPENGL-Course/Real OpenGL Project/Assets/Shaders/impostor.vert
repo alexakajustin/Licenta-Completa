@@ -44,6 +44,7 @@ uniform vec3 impostorBoundsMin;    ///< Box of the tree (mesh space)
 uniform vec3 impostorBoundsMax;
 uniform float impostorPixelScale;  ///< Screen pixels of one unit of radius at distance 1 (0: always blend)
 uniform vec4 clipPlane;
+#include "reflection_clip.glsl"
 
 const float BLEND_PIXELS = 32.0;   ///< Cards with a smaller radius on screen fade to the nearest view
 
@@ -188,6 +189,6 @@ void main()
     InstanceScale = scale;
     ToViewer = V;
 
-    gl_ClipDistance[0] = dot(vec4(world, 1.0), clipPlane);
+    gl_ClipDistance[0] = ReflectionClipDistance(world, clipPlane);
     gl_Position = impostorViewProj * vec4(world, 1.0);
 }

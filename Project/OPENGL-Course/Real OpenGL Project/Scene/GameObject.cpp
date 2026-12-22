@@ -9,6 +9,8 @@
 #include "Scene/MeshCollider.h"
 #include "Scene/RigidBody.h"
 #include "Scene/Player.h"
+#include "Scene/AudioSource.h"
+#include "Scene/LuaScriptComponent.h"
 #include "CommonValues.h"
 #include "Application.h"
 #include <glm/gtx/norm.hpp>
@@ -72,6 +74,7 @@ GameObject* GameObject::Clone(const std::string& newName)
 			newCapsule->height = capsule->height;
 			newCapsule->radius = capsule->radius;
 			newCapsule->offset = capsule->offset;
+			newCapsule->isTrigger = capsule->isTrigger;
 		}
 		else if (auto* meshCol = dynamic_cast<MeshCollider*>(comp.get())) {
 			clone->AddComponent<MeshCollider>();
@@ -89,11 +92,20 @@ GameObject* GameObject::Clone(const std::string& newName)
 		}
 		else if (auto* player = dynamic_cast<Player*>(comp.get())) {
 			auto* newPlayer = clone->AddComponent<Player>();
-			newPlayer->SetMoveSpeed(player->GetMoveSpeed());
-			newPlayer->SetTurnSpeed(player->GetTurnSpeed());
-			newPlayer->SetEyeHeight(player->GetEyeHeight());
-			newPlayer->SetJumpForce(player->GetJumpForce());
-			newPlayer->SetGravity(player->GetGravity());
+			newPlayer->CopySettings(*player);
+		}
+		else if (auto* audio = dynamic_cast<AudioSource*>(comp.get())) {
+			auto* newAudio = clone->AddComponent<AudioSource>(audio->GetClipPath());
+			newAudio->SetVolume(audio->GetVolume());
+			newAudio->SetPitch(audio->GetPitch());
+			newAudio->SetMinDistance(audio->GetMinDistance());
+			newAudio->SetMaxDistance(audio->GetMaxDistance());
+			newAudio->SetSpatial(audio->IsSpatial());
+			newAudio->SetLooping(audio->IsLooping());
+			newAudio->SetPlayOnStart(audio->GetPlayOnStart());
+		}
+		else if (auto* script = dynamic_cast<LuaScriptComponent*>(comp.get())) {
+			clone->AddComponent<LuaScriptComponent>(script->GetFilepath());
 		}
 	}
 
@@ -417,9 +429,7 @@ void GameObject::RenderSingle(GLint uniformModel, GLint uniformSpecularIntensity
 		glUniform1f(uniformSpecularIntensity, 0.0f);
 		glUniform1f(uniformShininess, 1.0f);
 		if (uniformMaterialColor != -1) {
-			while(glGetError() != GL_NO_ERROR);
 			glUniform4f(uniformMaterialColor, 1.0f, 1.0f, 1.0f, 1.0f);
-			if (glGetError() != GL_NO_ERROR) std::cout << "[ERROR] glUniform4f failed for materialColor in GameObject at location: " << uniformMaterialColor << "\n";
 		}
 		glUniform2f(uniformTiling, 1.0f, 1.0f);
 		glUniform2f(uniformOffset, 0.0f, 0.0f);
@@ -449,7 +459,7 @@ void GameObject::RenderSingle(GLint uniformModel, GLint uniformSpecularIntensity
 			static GLint uLayerNormalSamplers[MAX_TEXTURE_LAYERS];
 			static GLint uLayerDisplacementSamplers[MAX_TEXTURE_LAYERS];
 			static struct {
-				GLint blendMode, opacity, tiling, heightMin, heightMax, slopeMin, slopeMax, invert, hasNormalMap, hasDisplacementMap, displacementScale;
+				GLint blendMode, opacity, tiling, heightMin, heightMax, slopeMin, slopeMax, invert, hasNormalMap, hasDisplacementMap, displacementScale, breakRepetition;
 			} uLayer[MAX_TEXTURE_LAYERS];
 
 			if (cachedShaderID != shaderID)
@@ -487,6 +497,8 @@ void GameObject::RenderSingle(GLint uniformModel, GLint uniformSpecularIntensity
 					uLayer[i].hasDisplacementMap = glGetUniformLocation(shaderID, buf);
 					snprintf(buf, sizeof(buf), "layerData[%d].displacementScale", i);
 					uLayer[i].displacementScale = glGetUniformLocation(shaderID, buf);
+					snprintf(buf, sizeof(buf), "layerData[%d].breakRepetition", i);
+					uLayer[i].breakRepetition = glGetUniformLocation(shaderID, buf);
 				}
 			}
 
@@ -567,6 +579,7 @@ void GameObject::RenderSingle(GLint uniformModel, GLint uniformSpecularIntensity
 				glUniform1i(uLayer[i].hasNormalMap, hasNorm ? 1 : 0);
 				glUniform1i(uLayer[i].hasDisplacementMap, hasDisp ? 1 : 0);
 				glUniform1f(uLayer[i].displacementScale, layer.displacementScale);
+				glUniform1i(uLayer[i].breakRepetition, layer.breakRepetition ? 1 : 0);
 			}
 		}
 		else

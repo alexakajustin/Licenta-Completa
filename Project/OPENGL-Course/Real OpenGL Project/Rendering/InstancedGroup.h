@@ -133,6 +133,7 @@ public:
 	// Alpha-tested foliage (leaves, grass) is drawn twice in camera passes: depth only (the same
 	// program, alpha test and fades, nothing lit), then lit with GL_EQUAL and no depth writes, so
 	// the expensive shading runs once per pixel instead of once per overlapping layer of cards
+	// (not the finely modelled small plants: PREPASS_MAX_TRIANGLE_DENSITY)
 	static bool foliageDepthPrepass;
 	int GetWindMode() const { return windMode; }
 	bool DrawsImpostor() const { return impostor && drawsImpostor; }
@@ -144,7 +145,9 @@ public:
 
 	// Accessors
 	const std::string& GetName() const { return name; }
+	void SetName(const std::string& newName) { name = newName; }
 	uint32_t GetTotalCount() const { return totalCount; }
+	void GetGroupBounds(glm::vec3& outMin, glm::vec3& outMax) const { outMin = groupBoundsMin; outMax = groupBoundsMax; }
 	uint32_t GetVisibleCount() const { return lastVisibleCount; }
 	float GetMeshBoundRadius() const { return meshBoundRadius; }
 
@@ -205,6 +208,13 @@ private:
 	LODLevel impostorLevel;
 	int windMode = 0;
 	static GLuint velocityTarget;
+	// The visible lists the cull writes and the draws read right after it: scratch, one set for
+	// every group (each group is culled and drawn before the next one is culled), as large as the
+	// largest group. Per group they cost 3-4 x 32 bytes per instance in video memory: an endless
+	// world of dense grass ran out of it (chunks came in without their plants)
+	static GLuint s_SharedVisible[MAX_LOD_LEVELS + 1];
+	static size_t s_SharedCapacity;
+	static void EnsureSharedVisible(size_t count);
 	float windBase = 0.0f, windHeight = 0.0f;
 	glm::vec3 cullCenter = glm::vec3(0.0f); // = mesh bounds unless the group is part of a tree
 	float cullRadius = 1.0f;
@@ -222,6 +232,7 @@ private:
 	uint32_t totalCount = 0;
 	uint32_t lastVisibleCount = 0;
 	float meshBoundRadius = 1.0f;
+	float averageScale = 1.0f;                     // Of the instances (UpdateGroupBounds)
 	glm::vec3 meshBoundsExtents = glm::vec3(1.0f); // Half size of the mesh's box (a leaves mesh: its crown)
 	// Picking: the shared mesh's triangles (mesh space), read back on the first raycast
 	std::vector<glm::vec3> pickTriangles;
@@ -254,6 +265,8 @@ private:
 
 	// Internal helpers
 	void SetupChunking(const std::vector<PackedInstance>& instances);
+	void BinChunks(const std::vector<PackedInstance>& instances, std::vector<std::vector<PackedInstance>>& bins); // CPU
+	void UploadChunks(const std::vector<std::vector<PackedInstance>>& bins); // GL
 	void SetupFlat(const std::vector<PackedInstance>& instances);
 	void AllocateLODBuffers();
 	void ReleaseLODBuffers();

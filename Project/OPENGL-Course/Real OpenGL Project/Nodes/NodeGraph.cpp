@@ -1,4 +1,5 @@
 #include "Nodes/NodeGraph.h"
+#include <atomic>
 #include "Nodes/NodeRegistry.h"
 #include "Nodes/NodeRandom.h"
 #include "Nodes/GraphMigration.h"
@@ -345,6 +346,9 @@ void GraphNode::LoadPins(const json& j)
 GameObject* NodeContext::Object(const std::string& name, GameObject* parent)
 {
 	GameObject* obj = scene.FindObject(name);
+	// A borrowed object (another scene's, read-only here) is not written: this graph makes its own
+	// (an endless-world chunk's river replaced the real scene's while it was being drawn)
+	if (obj && scene.IsBorrowed(obj)) { scene.ReleaseBorrowed(obj); obj = nullptr; }
 	if (!obj) {
 		obj = new GameObject(name);
 		scene.AddObject(obj);
@@ -394,7 +398,8 @@ void NodeContext::Info(const std::string& message)
 // =====================================================================
 
 namespace {
-	uint64_t NextGraphUid() { static uint64_t counter = 0; return ++counter; }
+	// Graphs are also built on worker threads (background world chunks)
+	uint64_t NextGraphUid() { static std::atomic<uint64_t> counter{ 0 }; return ++counter; }
 }
 
 NodeGraph::NodeGraph() : uid(NextGraphUid()), nextId(1) {}
@@ -715,8 +720,9 @@ void NodeGraph::Execute(SceneManager& scene, Texture* defaultTex, Material* defa
 	// Nodes may delete and recreate the objects they generate: keep the components users added
 	// to them across the run
 	std::map<std::string, std::vector<std::unique_ptr<Component>>> componentBackup;
-	for (auto* obj : scene.GetObjects())
-		if (obj && obj->HasComponents()) componentBackup[obj->GetName()] = obj->DetachAllComponents();
+	if (keepComponents)
+		for (auto* obj : scene.GetObjects())
+			if (obj && obj->HasComponents()) componentBackup[obj->GetName()] = obj->DetachAllComponents();
 
 	for (auto* n : nodes) {
 		for (auto& p : n->inputs) { p.value = NodeValue(); p.sources.clear(); p.linked = false; }

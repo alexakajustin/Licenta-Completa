@@ -335,4 +335,35 @@ TEST_CASE("Framebuffer Completeness - Basic FBO")
     }
 }
 
+// =====================================================================
+// Water mirror plane: a river's tilted surface, a lake's level one
+// =====================================================================
+#include "Rendering/Renderer.h"
+TEST_CASE("Water mirror plane follows the slope and mirrors across it")
+{
+    // Level: the classic y -> 2h - y
+    glm::vec4 level = Renderer::WaterPlane(10.0f, glm::vec2(0.0f), glm::vec2(5.0f, -3.0f));
+    glm::vec3 p = glm::vec3(Renderer::MirrorMatrix(level) * glm::vec4(1.0f, 13.0f, 2.0f, 1.0f));
+    CHECK(p.x == doctest::Approx(1.0f)); CHECK(p.y == doctest::Approx(7.0f)); CHECK(p.z == doctest::Approx(2.0f));
+
+    // Sloped 5 % along -z (upstream): the plane holds the surface there, ahead and behind
+    glm::vec2 slope(0.0f, -0.05f), anchor(0.0f, 0.0f);
+    glm::vec4 pl = Renderer::WaterPlane(100.0f, slope, anchor);
+    for (float z : { -80.0f, 0.0f, 60.0f }) {
+        glm::vec3 s(7.0f, 100.0f - 0.05f * z, z);
+        CHECK(glm::dot(glm::vec3(pl), s) + pl.w == doctest::Approx(0.0f).epsilon(1e-4));
+        // On the plane: mirrored onto itself; above it: below it by as much
+        glm::mat4 m = Renderer::MirrorMatrix(pl);
+        glm::vec3 ms = glm::vec3(m * glm::vec4(s, 1.0f));
+        CHECK(glm::length(ms - s) < 1e-3f);
+        glm::vec3 up = s + glm::vec3(pl) * 2.0f;
+        glm::vec3 mu = glm::vec3(m * glm::vec4(up, 1.0f));
+        CHECK(glm::dot(glm::vec3(pl), mu) + pl.w == doctest::Approx(-2.0f).epsilon(1e-3));
+    }
+    // Twice is the identity
+    glm::mat4 mm = Renderer::MirrorMatrix(pl) * Renderer::MirrorMatrix(pl);
+    for (int c = 0; c < 4; c++) for (int r = 0; r < 4; r++)
+        CHECK(mm[c][r] == doctest::Approx(c == r ? 1.0f : 0.0f).epsilon(1e-4));
+}
+
 #endif // RUN_UNIT_TESTS

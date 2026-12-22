@@ -1,5 +1,6 @@
 #include "Rendering/Mesh.h"
 #include "Editor/DebugOverlay.h"
+#include "Core/GpuDispatch.h"
 
 Mesh::Mesh()
 {
@@ -13,6 +14,8 @@ Mesh::Mesh()
 
 void Mesh::CreateMesh(GLfloat* vertices, unsigned int* indices, unsigned int numberOfVertices, unsigned int numberOfIndices)
 {
+	// GL lives on the main thread (background world generation calls this too)
+	if (!GpuDispatch::OnMainThread()) { GpuDispatch::Run([&] { CreateMesh(vertices, indices, numberOfVertices, numberOfIndices); }); return; }
 	ClearMesh();
 	
 	indexCount = numberOfIndices;
@@ -75,6 +78,7 @@ void Mesh::CreateMesh(GLfloat* vertices, unsigned int* indices, unsigned int num
 
 void Mesh::CreateInstancedMesh(GLfloat* vertices, unsigned int* indices, unsigned int numberOfVertices, unsigned int numberOfIndices, unsigned int maxInstances)
 {
+	if (!GpuDispatch::OnMainThread()) { GpuDispatch::Run([&] { CreateInstancedMesh(vertices, indices, numberOfVertices, numberOfIndices, maxInstances); }); return; }
 	CreateMesh(vertices, indices, numberOfVertices, numberOfIndices);
 	maxInstanceCount = maxInstances;
 
@@ -199,6 +203,7 @@ void Mesh::RenderIndirect(GLuint indirectBufferID, bool useTessellation)
 
 void Mesh::ClearMesh()
 {
+	if (!GpuDispatch::OnMainThread() && (VAO || VBO || IBO || instanceVBO)) { GpuDispatch::Run([this] { ClearMesh(); }); return; }
 	if (IBO != 0)
 	{
 		glDeleteBuffers(1, &IBO);

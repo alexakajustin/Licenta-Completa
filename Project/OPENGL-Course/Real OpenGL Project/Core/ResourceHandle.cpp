@@ -1,4 +1,5 @@
 #include "Core/ResourceHandle.h"
+#include "Core/AudioSystem.h"
 #include "Scene/GameObjectRegistry.h"
 #include "Scene/GameObject.h"
 #include "Scene/SceneManager.h"
@@ -19,12 +20,15 @@ using json = nlohmann::json;
 // --- AudioClip Implementation ---
 void AudioClip::Play()
 {
-    printf("[AudioClip] Playing: %s\n", path.c_str());
+    if (!AudioSystem::GetInstance().PlayClipVoice(path, 1.0f))
+    {
+        printf("[AudioClip] Playing (fallback): %s\n", path.c_str());
+    }
 }
 
 void AudioClip::Stop()
 {
-    printf("[AudioClip] Stopped: %s\n", path.c_str());
+    AudioSystem::GetInstance().StopClipVoice(path);
 }
 
 // --- ResourceHandle Implementation ---
@@ -266,7 +270,7 @@ std::shared_ptr<::AudioClip> ResourceHandle::ResolveAudioShared() const
     clip->path = m_PathOrIdentifier;
     std::filesystem::path p(m_PathOrIdentifier);
     clip->name = p.stem().string();
-    clip->duration = 0.0f;
+    clip->duration = AudioSystem::ProbeDurationSeconds(resolved);
 
     s_AudioCache[resolved] = clip;
     return clip;

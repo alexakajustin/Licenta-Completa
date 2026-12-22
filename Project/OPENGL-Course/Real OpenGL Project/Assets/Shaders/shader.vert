@@ -49,6 +49,7 @@ uniform int useNormalMap;
 uniform Material material;
 uniform int textureLayerCount;  // Passed in so vertex shader can skip material tiling when layers are active
 uniform vec4 clipPlane;
+#include "reflection_clip.glsl"
 
 // The scene's wind (wind.glsl). Plants (set per instanced group): 0 still, 1 grass, 2 plant
 // (trunk + branches: bark), 3 plant leaves (+ flutter). Base and height are the whole plant's
@@ -82,7 +83,7 @@ void main()
 		PrevFragPos = WindPlantP(WindPrev(), rest, root, windPlantHeight * plantScale,
 			length(pos.xz) * plantScale, pos, windNormal, windMode == 3);
 	}
-	gl_ClipDistance[0] = dot(worldPosition, clipPlane);
+	gl_ClipDistance[0] = ReflectionClipDistance(worldPosition.xyz, clipPlane);
 	gl_Position = projection * view * worldPosition;
 	// DirectionalLightSpacePos calculation removed for CSM
 

@@ -24,9 +24,9 @@ uniform sampler2D historyColor; ///< Accumulated result of the previous frames
 uniform sampler2D velocityTex;  ///< xy: motion (uv) of wind-blown plants, z: view depth (< 0: none)
 uniform int useVelocity;
 uniform mat4 invViewProj;       ///< This frame, without the jitter
-uniform mat4 viewProj;          ///< This frame, without the jitter
-uniform mat4 prevViewProj;      ///< The history's frame, without the jitter
+uniform mat4 reproject;         ///< This frame's clip space into the history's frame's, both without the jitter
 uniform int historyValid;
+uniform int accumulateAlpha;    ///< 1: the alpha goes with the colour (the water's mirror: its distance)
 
 vec3 RGBToYCoCg(vec3 c)
 {
@@ -71,6 +71,12 @@ vec3 ClipToBox(vec3 color, vec3 center, vec3 extents)
     return m > 1.0 ? center + d / m : color;
 }
 
+// The first or only sample of a pixel
+vec4 Alone(vec3 color, float alpha)
+{
+    return vec4(YCoCgToRGB(color), accumulateAlpha == 1 ? alpha : 1.0);
+}
+
 void main()
 {
     ivec2 p = ivec2(gl_FragCoord.xy);
@@ -80,43 +86,49 @@ void main()
     // Current neighbourhood: colour moments and range, and the nearest depth
     vec3 m1 = vec3(0.0), m2 = vec3(0.0), lo = vec3(1e9), hi = vec3(-1e9);
     vec3 center = vec3(0.0);
-    float closest = 1.0;
+    float centerA = 0.0, loA = 1e9, hiA = -1e9;
+    float closest = 1.0, farthest = 0.0;
     ivec2 closestP = p;
     for (int y = -1; y <= 1; y++)
     for (int x = -1; x <= 1; x++) {
         ivec2 q = clamp(p + ivec2(x, y), ivec2(0), maxP);
-        vec3 c = RGBToYCoCg(max(texelFetch(currentColor, q, 0).rgb, vec3(0.0)));
-        if (x == 0 && y == 0) center = c;
+        vec4 s = texelFetch(currentColor, q, 0);
+        vec3 c = RGBToYCoCg(max(s.rgb, vec3(0.0)));
+        if (x == 0 && y == 0) { center = c; centerA = s.a; }
+        loA = min(loA, s.a);
+        hiA = max(hiA, s.a);
         m1 += c;
         m2 += c * c;
         lo = min(lo, c);
         hi = max(hi, c);
         float d = texelFetch(currentDepth, q, 0).r;
         if (d < closest) { closest = d; closestP = q; }
+        farthest = max(farthest, d);
     }
 
     if (historyValid == 0) {
-        FragColor = vec4(YCoCgToRGB(center), 1.0);
+        FragColor = Alone(center, centerA);
         return;
     }
 
     // Where this surface was in the history's frame
     vec2 uv = (vec2(p) + 0.5) / size;
-    vec4 world = invViewProj * vec4(uv * 2.0 - 1.0, closest * 2.0 - 1.0, 1.0);
-    world /= world.w;
+    vec4 clip = vec4(uv * 2.0 - 1.0, closest * 2.0 - 1.0, 1.0);
     vec2 prevUV;
     bool onScreen = true;
     vec4 motion = useVelocity == 1 ? texelFetch(velocityTex, closestP, 0) : vec4(0.0, 0.0, -1.0, 0.0);
-    float viewDepth = (viewProj * world).w;
+    float viewDepth = 1.0 / (invViewProj * clip).w;
     if (motion.z > 0.0 && abs(motion.z - viewDepth) < 0.01 * viewDepth + 0.05) {
         prevUV = uv - motion.xy; // A plant moving in the wind, still in front
     } else {
-        vec4 prevClip = prevViewProj * world;
+        // In one step: by way of the world's coordinates, a far point's rounding error moved the sky a
+        // little every frame, and the history grew a grid along every cloud's edge
+        vec4 prevClip = reproject * clip;
         onScreen = prevClip.w > 0.0;
         prevUV = prevClip.xy / max(prevClip.w, 1e-6) * 0.5 + 0.5;
     }
     if (!onScreen || any(lessThan(prevUV, vec2(0.0))) || any(greaterThan(prevUV, vec2(1.0)))) {
-        FragColor = vec4(YCoCgToRGB(center), 1.0);
+        FragColor = Alone(center, centerA);
         return;
     }
 
@@ -132,10 +144,21 @@ void main()
     // ~10% of the new frame; a little more while things move fast (less smearing)
     float moved = length((uv - prevUV) * size);
     float alpha = mix(0.1, 0.25, clamp(moved / 24.0, 0.0, 1.0));
+    // A silhouette: the jitter puts either the leaf or the sky behind it into the pixel, and at 10%
+    // a frame the edge trembled in the jitter's 8-frame rhythm. Standing still it takes in less
+    float edge = smoothstep(0.02, 0.1, 1.0 - viewDepth * (invViewProj * vec4(clip.xy, farthest * 2.0 - 1.0, 1.0)).w);
+    alpha = mix(alpha, min(alpha, 0.035), edge * (1.0 - smoothstep(0.25, 2.0, moved)));
+    // The sky has its own history (sky_temporal.frag), which follows the clouds: little to add
+    if (closest >= 1.0) alpha = 0.35;
 
     // Luminance weights: a bright outlier sample counts less (no fireflies)
     float wCurrent = alpha / (1.0 + center.x);
     float wHistory = (1.0 - alpha) / (1.0 + history.x);
     vec3 result = (center * wCurrent + history * wHistory) / (wCurrent + wHistory);
-    FragColor = vec4(max(YCoCgToRGB(result), vec3(0.0)), 1.0);
+    float resultA = 1.0;
+    if (accumulateAlpha == 1) {
+        float historyA = clamp(texture(historyColor, prevUV).a, loA, hiA);
+        resultA = (centerA * wCurrent + historyA * wHistory) / (wCurrent + wHistory);
+    }
+    FragColor = vec4(max(YCoCgToRGB(result), vec3(0.0)), resultA);
 }

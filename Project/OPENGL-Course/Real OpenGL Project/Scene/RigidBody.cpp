@@ -13,6 +13,9 @@
 #include <Jolt/Physics/Collision/Shape/ConvexHullShape.h>
 #include "Scene/MeshCollider.h"
 #include <imgui.h>
+#include <algorithm>
+#include <cfloat>
+#include <cmath>
 #include <glm/gtc/quaternion.hpp>
 #include "Editor/ScriptReference.h"
 
@@ -30,9 +33,9 @@ void RigidBody::Start() {
 void RigidBody::Update(float deltaTime) {
     if (!mIsInitialized || mType == BodyType::Static) return;
 
-    auto& bodyInterface = PhysicsSystem::GetInstance().GetBodyInterface();
-    JPH::Vec3 position = bodyInterface.GetPosition(mBodyID);
-    JPH::Quat rotation = bodyInterface.GetRotation(mBodyID);
+    JPH::Vec3 position;
+    JPH::Quat rotation;
+    PhysicsSystem::GetInstance().GetDrawnPose(mBodyID, position, rotation);
 
     glm::vec3 glmPos = ToGlm(position);
     
@@ -42,6 +45,23 @@ void RigidBody::Update(float deltaTime) {
     modelMat = glm::scale(modelMat, gameObject->GetTransform().GetScale());
     
     gameObject->GetTransform().SetFromMatrix(modelMat);
+}
+
+JPH::ShapeRefC RigidBody::BuildStaticMeshShape(const MeshData& md, const glm::vec3& scale)
+{
+    int triCount = md.GetTriangleCount();
+    if (triCount <= 0) return nullptr;
+    JPH::TriangleList triangles;
+    triangles.reserve(triCount);
+    for (int i = 0; i < triCount; ++i) {
+        glm::vec3 v0, v1, v2;
+        md.GetTriangle(i, v0, v1, v2);
+        v0 *= scale; v1 *= scale; v2 *= scale;
+        triangles.push_back(JPH::Triangle(JPH::Float3(v0.x, v0.y, v0.z), JPH::Float3(v1.x, v1.y, v1.z), JPH::Float3(v2.x, v2.y, v2.z)));
+    }
+    JPH::MeshShapeSettings meshSettings(triangles);
+    JPH::ShapeSettings::ShapeResult result = meshSettings.Create();
+    return result.IsValid() ? result.Get() : nullptr;
 }
 
 void RigidBody::CreateBody() {
@@ -60,15 +80,25 @@ void RigidBody::CreateBody() {
 
     std::cout << "[Physics] CreateBody for: " << gameObject->GetName() << " (box: " << (box != nullptr) << ", capsule: " << (capsule != nullptr) << ", mesh: " << (mesh != nullptr) << ")" << std::endl;
 
-    if (box) {
-        glm::vec3 halfExtents = box->size * gameObject->GetTransform().GetScale() * 0.5f;
+    if (mPrebuiltShape) {
+        shape = mPrebuiltShape;
+    } else if (box) {
+        glm::vec3 scale = gameObject->GetTransform().GetScale();
+        glm::vec3 halfExtents = glm::max(glm::abs(box->size * scale) * 0.5f, glm::vec3(0.005f));
         shape = new JPH::BoxShape(ToJolt(halfExtents));
+        if (glm::dot(box->offset, box->offset) > 1e-8f) {
+            shape = new JPH::RotatedTranslatedShape(ToJolt(box->offset * scale), JPH::Quat::sIdentity(), shape);
+        }
     } else if (capsule) {
         // Jolt capsule is along Y-axis, half height is the cylindrical part's half height
-        float radius = capsule->radius * gameObject->GetTransform().GetScale().x;
-        float height = capsule->height * gameObject->GetTransform().GetScale().y;
+        glm::vec3 scale = gameObject->GetTransform().GetScale();
+        float radius = std::max(0.01f, std::abs(capsule->radius * scale.x));
+        float height = std::max(radius * 2.02f, std::abs(capsule->height * scale.y));
         float halfHeight = std::max(0.01f, (height * 0.5f) - radius);
         shape = new JPH::CapsuleShape(halfHeight, radius);
+        if (glm::dot(capsule->offset, capsule->offset) > 1e-8f) {
+            shape = new JPH::RotatedTranslatedShape(ToJolt(capsule->offset * scale), JPH::Quat::sIdentity(), shape);
+        }
     } else if (mesh) {
         std::string prim = gameObject->GetPrimitiveType();
         glm::vec3 scale = gameObject->GetTransform().GetScale();
@@ -91,21 +121,27 @@ void RigidBody::CreateBody() {
             if (triCount > 0) {
                 if (mType == BodyType::Dynamic || mType == BodyType::Kinematic) {
                     // ConvexHullShape for dynamic meshes to support motion and inertia calculations in Jolt
+                    // Jolt takes at most 256 vertices on the final hull: of a bigger mesh, the outermost
+                    // vertex in each of 128 directions, so tips and corners stay in
                     std::vector<JPH::Vec3> points;
-                    int vertexCount = md.GetVertexCount();
-                    
-                    // Jolt ConvexHullShape has a strict limit of 256 vertices on the final hull.
-                    // If the input point cloud is too large, settings.Create() will fail.
-                    // We stride downsample to keep the input points <= 128, guaranteeing success.
-                    int stride = 1;
-                    if (vertexCount > 128) {
-                        stride = (vertexCount / 128) + 1;
-                    }
-                    
-                    points.reserve(vertexCount / stride + 1);
-                    for (int i = 0; i < vertexCount; i += stride) {
-                        glm::vec3 v = md.GetPosition(i) * scale;
-                        points.push_back(JPH::Vec3(v.x, v.y, v.z));
+                    const int vertexCount = md.GetVertexCount();
+                    constexpr int kDirections = 128;
+                    if (vertexCount <= kDirections) {
+                        for (int i = 0; i < vertexCount; ++i) points.push_back(ToJolt(md.GetPosition(i) * scale));
+                    } else {
+                        std::vector<glm::vec3> vertices(vertexCount);
+                        for (int i = 0; i < vertexCount; ++i) vertices[i] = md.GetPosition(i) * scale;
+                        std::vector<int> picked;
+                        for (int d = 0; d < kDirections; ++d) {
+                            const float y = 1.0f - 2.0f * (d + 0.5f) / kDirections, r = std::sqrt(1.0f - y * y), a = 2.39996323f * d;
+                            const glm::vec3 dir(r * std::cos(a), y, r * std::sin(a));
+                            int best = 0;
+                            float most = -FLT_MAX;
+                            for (int i = 0; i < vertexCount; ++i)
+                                if (const float along = glm::dot(vertices[i], dir); along > most) { most = along; best = i; }
+                            if (std::find(picked.begin(), picked.end(), best) == picked.end()) picked.push_back(best);
+                        }
+                        for (int i : picked) points.push_back(ToJolt(vertices[i]));
                     }
                     JPH::ConvexHullShapeSettings settings(points.data(), (int)points.size());
                     JPH::ShapeSettings::ShapeResult result = settings.Create();
@@ -118,18 +154,8 @@ void RigidBody::CreateBody() {
                     }
                 } else {
                     // MeshShape for static concave geometry (e.g. terrains)
-                    JPH::TriangleList triangles;
-                    triangles.reserve(triCount);
-                    for (int i = 0; i < triCount; ++i) {
-                        glm::vec3 v0, v1, v2;
-                        md.GetTriangle(i, v0, v1, v2);
-                        v0 *= scale; v1 *= scale; v2 *= scale;
-                        triangles.push_back(JPH::Triangle(JPH::Float3(v0.x, v0.y, v0.z), JPH::Float3(v1.x, v1.y, v1.z), JPH::Float3(v2.x, v2.y, v2.z)));
-                    }
-                    JPH::MeshShapeSettings meshSettings(triangles);
-                    JPH::ShapeSettings::ShapeResult result = meshSettings.Create();
-                    if (result.IsValid()) {
-                        shape = result.Get();
+                    shape = BuildStaticMeshShape(md, scale);
+                    if (shape) {
                         std::cout << "[Physics] Created JPH::MeshShape for static custom mesh " << gameObject->GetName() << std::endl;
                     } else {
                         shape = new JPH::BoxShape(JPH::Vec3(0.5f, 0.5f, 0.5f));
@@ -167,15 +193,27 @@ void RigidBody::CreateBody() {
     }
 
     glm::vec3 pos = gameObject->GetTransform().GetPosition();
-    // Assuming rotation is Euler angles in Transform
-    glm::vec3 euler = gameObject->GetTransform().GetRotation();
-    JPH::Quat rot = JPH::Quat::sEulerAngles(JPH::Vec3(glm::radians(euler.x), glm::radians(euler.y), glm::radians(euler.z)));
+    // The same order as Transform::GetModelMatrix (Y, X, Z), or anything turned around two axes
+    // collides somewhere else than where it is drawn
+    glm::vec3 euler = glm::radians(gameObject->GetTransform().GetRotation());
+    JPH::Quat rot = JPH::Quat::sRotation(JPH::Vec3::sAxisY(), euler.y) * JPH::Quat::sRotation(JPH::Vec3::sAxisX(), euler.x)
+        * JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), euler.z);
+
+    mIsSensor = (box && box->isTrigger) || (capsule && capsule->isTrigger);
 
     JPH::BodyCreationSettings bodySettings(shape, ToJolt(pos), rot, motionType, layer);
+    bodySettings.mUserData = gameObject ? gameObject->GetID() : 0;
+    bodySettings.mIsSensor = mIsSensor;
+    bodySettings.mCollideKinematicVsNonDynamic = mIsSensor || (mType == BodyType::Kinematic);
+    // A static MeshShape can never move (Jolt can't give it mass: allowing it to asserted "Invalid mass")
+    bodySettings.mAllowDynamicOrKinematic = !(mType == BodyType::Static && shape->GetSubType() == JPH::EShapeSubType::Mesh);
     
     if (mType == BodyType::Dynamic) {
         bodySettings.mMassPropertiesOverride.mMass = mMass;
         bodySettings.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+        // Small fast things do not fall through thin ground, and nothing trips on the seams between triangles
+        bodySettings.mMotionQuality = JPH::EMotionQuality::LinearCast;
+        bodySettings.mEnhancedInternalEdgeRemoval = true;
         if (mLockRotation) {
             bodySettings.mAllowedDOFs = JPH::EAllowedDOFs::TranslationX | JPH::EAllowedDOFs::TranslationY | JPH::EAllowedDOFs::TranslationZ;
         }
@@ -187,9 +225,10 @@ void RigidBody::CreateBody() {
     JPH::Body* body = bodyInterface.CreateBody(bodySettings);
     if (body) {
         mBodyID = body->GetID();
-        bodyInterface.AddBody(mBodyID, mType == BodyType::Static ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
+        PhysicsSystem::GetInstance().RegisterBody(mBodyID, bodySettings.mUserData, mIsSensor);
+        bodyInterface.AddBody(mBodyID, (mType == BodyType::Static && !mIsSensor) ? JPH::EActivation::DontActivate : JPH::EActivation::Activate);
         mIsInitialized = true;
-        std::cout << "[Physics] Successfully created Jolt body with ID " << mBodyID.GetIndex() << " for: " << gameObject->GetName() << " (motionType: " << (int)motionType << ")" << std::endl;
+        std::cout << "[Physics] Successfully created Jolt body with ID " << mBodyID.GetIndex() << " for: " << gameObject->GetName() << " (motionType: " << (int)motionType << ", sensor: " << mIsSensor << ")" << std::endl;
     } else {
         std::cout << "[Physics] FAILED to create Jolt body for: " << gameObject->GetName() << std::endl;
     }
@@ -198,6 +237,7 @@ void RigidBody::CreateBody() {
 void RigidBody::DestroyBody() {
     if (!mIsInitialized) return;
 
+    PhysicsSystem::GetInstance().UnregisterBody(mBodyID);
     auto physics = PhysicsSystem::GetInstance().GetJoltSystem();
     if (physics) {
         auto& bodyInterface = physics->GetBodyInterface();
@@ -205,6 +245,7 @@ void RigidBody::DestroyBody() {
         bodyInterface.DestroyBody(mBodyID);
     }
     mIsInitialized = false;
+    mIsSensor = false;
 }
 
 void RigidBody::SetType(BodyType type) {
@@ -244,6 +285,25 @@ void RigidBody::SetLinearVelocity(const glm::vec3& velocity) {
     if (mIsInitialized && mType != BodyType::Static) {
         auto& bodyInterface = PhysicsSystem::GetInstance().GetBodyInterface();
         bodyInterface.SetLinearVelocity(mBodyID, ToJolt(velocity));
+    }
+}
+
+glm::vec3 RigidBody::GetLinearVelocity() const {
+    if (mIsInitialized) {
+        auto& bodyInterface = PhysicsSystem::GetInstance().GetBodyInterface();
+        return ToGlm(bodyInterface.GetLinearVelocity(mBodyID));
+    }
+    return glm::vec3(0.0f);
+}
+
+void RigidBody::SetPosition(const glm::vec3& position, bool activate) {
+    if (mIsInitialized) {
+        auto& bodyInterface = PhysicsSystem::GetInstance().GetBodyInterface();
+        bodyInterface.SetPosition(mBodyID, ToJolt(position), activate ? JPH::EActivation::Activate : JPH::EActivation::DontActivate);
+        PhysicsSystem::GetInstance().ForgetPreviousPose(mBodyID);
+    }
+    if (gameObject) {
+        gameObject->GetTransform().SetPosition(position);
     }
 }
 

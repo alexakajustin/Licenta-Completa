@@ -15,6 +15,7 @@
 #include "Nodes/Math/ProximityFilterNode.h"
 #include "Procedural/PerlinNoiseNode.h"
 #include "Procedural/HydraulicErosionNode.h"
+#include "Procedural/LandscapeErosionNode.h"
 #include "Procedural/BeautifulErosionNode.h"
 #include "Procedural/RiverNode.h"
 #include "Procedural/TerrainLayerMaskNode.h"
@@ -57,6 +58,7 @@ const std::vector<NodeTypeInfo>& NodeRegistry::Types()
 
 		// Terrain
 		Type<PerlinNoiseNode>("perlin_noise", "Perlin Noise", "Terrain", "Displaces a mesh with fractal noise (terrain from a plane)", { "Perlin Noise" }),
+		Type<LandscapeErosionNode>("landscape_erosion", "Landscape Erosion", "Terrain", "A whole mountain landscape from a rough shape: branching valleys, ridges, cliffs, valley floors and dammed lakes"),
 		Type<HydraulicErosionNode>("hydraulic_erosion", "Hydraulic Erosion", "Terrain", "Rain droplets carving gullies, thermal slides settling the slopes", { "Hydraulic Erosion" }),
 		Type<BeautifulErosionNode>("beautiful_erosion", "Beautiful Erosion", "Terrain", "Fast procedural erosion look (noise-based, no simulation)", { "Beautiful Erosion" }),
 		Type<RiverNode>("river", "River", "Terrain", "Carves rivers and lakes into a terrain; their water surfaces become objects", { "River" }),

@@ -27,6 +27,9 @@
 #include "Procedural/InteriorGenNode.h"
 #include "Scene/Player.h"
 #include "Core/ScriptEngine.h"
+#include "Procedural/TerrainChunks.h"
+#include "Procedural/ChunkWorld.h"
+#include "Core/GpuDispatch.h"
 #include <iostream>
 #include <map>
 #include <fstream>
@@ -42,6 +45,8 @@
 #include "Scene/BoxCollider.h"
 #include "Scene/MeshCollider.h"
 #include "Scene/CapsuleCollider.h"
+#include "Scene/AudioSource.h"
+#include "Core/AudioSystem.h"
 
 // OpenGL Debug Callback
 void GLAPIENTRY MessageCallback(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar* message, const void* userParam)
@@ -108,6 +113,7 @@ Application::Application()
 Application::~Application()
 {
 	ServiceLocator::Provide((SceneManager*)nullptr);
+	AudioSystem::GetInstance().Shutdown();
 	PhysicsSystem::GetInstance().Shutdown();
 }
 
@@ -115,6 +121,7 @@ bool Application::Init()
 {
 	ServiceLocator::Provide(&sceneManager);
 	LoadGraphicsSettings();
+	AudioSystem::GetInstance().Init();
 
 	// Initialize ScriptEngine
 	ScriptEngine::GetInstance().Init();
@@ -127,7 +134,9 @@ bool Application::Init()
 
 	// Enable OpenGL Debug Output
 	glEnable(GL_DEBUG_OUTPUT);
-	glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);
+#ifdef _DEBUG
+	glEnable(GL_DEBUG_OUTPUT_SYNCHRONOUS);	// Reported inside the call that caused it; keeps the driver on this thread
+#endif
 	glDebugMessageCallback(MessageCallback, 0);
 
 	// Camera
@@ -156,6 +165,8 @@ bool Application::Init()
 	UpdateProjection();
 
 	// ImGui
+	// This thread owns the GL context: GL work from worker threads is marshalled to it
+	GpuDispatch::SetMainThread();
 	// Initialize ImGui
 	ImGui::CreateContext();
 	ImNodes::CreateContext();
@@ -198,7 +209,6 @@ bool Application::Init()
 
 	// Viewport FBO initialization
 	InitViewportFBO();
-	InitReflectionFBO();
 
 	// Post effects initialization
 	InitPostEffects();
@@ -265,6 +275,18 @@ void Application::SetupScene()
 	testBox->AddComponent<LuaScriptComponent>("Assets/scripts/rotate_test.lua");
 	sceneManager.AddObject(testBox);
 
+	// The editor camera frames the test box: in front of it, a little above, looking down at it
+	// (it started at the origin, level with the plane and under the box)
+	{
+		const glm::vec3 target = testBox->GetTransform().GetPosition();
+		const glm::vec3 eye = target + glm::vec3(8.0f, 4.0f, 12.0f);
+		const glm::vec3 dir = glm::normalize(target - eye);
+		camera.setCameraPosition(eye);
+		camera.setYaw(glm::degrees(std::atan2(dir.z, dir.x)));
+		camera.setPitch(glm::degrees(std::asin(dir.y)));
+		camera.update();
+	}
+
 	// Reset Directional Light
 	if (mainLight.GetDirectionPtr()) {
 		*mainLight.GetDirectionPtr() = glm::vec3(-20.0f, -5.0f, 7.0f);
@@ -323,6 +345,7 @@ void Application::Run()
 		}
 
 		ImGui::NewFrame();
+		GpuDispatch::Drain(); // GL work background world generation is waiting for
 		
 		// Get physical framebuffer size (pixels) for 3D
 		int fbw, fbh;
@@ -411,6 +434,8 @@ void Application::Run()
 			for (auto* obj : sceneManager.GetObjects()) {
 				obj->UpdateComponents(deltaTime);
 			}
+			// Objects scripts spawned / destroyed during the loop above
+			ScriptEngine::GetInstance().FlushDeferred(sceneManager);
 		}
 
 		// 2. Editor Camera Input (Only if Scene tab is active)
@@ -489,7 +514,6 @@ void Application::Run()
 		if (vWidth != currentViewportWidth || vHeight != currentViewportHeight || vWidth == 0 || vHeight == 0)
 		{
 			ResizeViewportFBO(vWidth, vHeight);
-			ResizeReflectionFBO(vWidth / 2, vHeight / 2); // Half resolution for performance
 			ResizeRefractionFBO(vWidth, vHeight); // Full resolution for crisp refraction
 		}
 		glm::mat4 view = camera.calculateViewMatrix();
@@ -504,6 +528,12 @@ void Application::Run()
 			projection = glm::perspective(glm::radians(60.0f), (float)gw / (float)gh, 0.1f, 20000.0f);
 			view = gameCamera.calculateViewMatrix();
 			activeCameraPos = gameCamera.getCameraPosition();
+		}
+		{
+			bool gameView = playState == PlayState::PlayMode && uiState.activeViewportTab == 1;
+			glm::vec3 activeCamDir = gameView ? gameCamera.getCameraDirection() : camera.getCameraDirection();
+			ScriptEngine::GetInstance().SetCamera(activeCameraPos, activeCamDir);
+			AudioSystem::GetInstance().Update(activeCameraPos, activeCamDir);
 		}
 
 		// TAA: the scene pass draws with a sub-pixel jittered projection (the other passes, picking
@@ -557,7 +587,7 @@ void Application::Run()
 
 		// Cloud shadows: before every lit pass (reflection, main, fog) samples them
 		cloudShadows.Update(activeCameraPos, -glm::normalize(*mainLight.GetDirectionPtr()), graphicsSettings,
-			cloudShapeNoiseTex, cloudDetailNoiseTex, (float)glfwGetTime(), [this]() { RenderQuad(); });
+			clouds, (float)glfwGetTime(), [this]() { RenderQuad(); });
 		// The atmosphere's sky view around the camera (the sky, the sky cubemap, the haze)
 		renderer.UpdateAtmosphere(&graphicsSettings, mainLight, activeCameraPos);
 
@@ -569,240 +599,37 @@ void Application::Run()
 			graphicsSettings.volumetricSkyEnabled ? renderer.GetProceduralSkyTextureID() : renderer.GetSkybox().GetTextureID());
 		debugOverlay.EndPass("Global Illumination");
 
-		// 1. Reflection Pass (if there is water)
-		float waterHeight = -1000.0f; 
-		bool hasWater = false;
-		for (auto* obj : sceneManager.GetObjects()) {
-			Material* mat = obj->GetMaterial();
-			if (mat && mat->GetShader() && (mat->GetShader()->GetVertexPath().find("water.vert") != std::string::npos)) {
-				waterHeight = obj->GetTransform().GetPosition().y;
-				hasWater = true;
-				break;
-			}
-		}
-
-		if (hasWater) {
-			float minCamDist = 1e10f;
-			GameObject* bestWater = nullptr;
-			glm::vec3 camPos = activeCameraPos;
-
-			for (auto* obj : sceneManager.GetObjects()) {
-				Material* mat = obj->GetMaterial();
-				if (mat && mat->GetShader()) {
-					std::string vPath = mat->GetShader()->GetVertexPath();
-					if (vPath.find("water.vert") != std::string::npos) {
-						float dist = glm::distance(obj->GetTransform().GetPosition(), camPos);
-						if (dist < minCamDist) {
-							minCamDist = dist;
-							bestWater = obj;
-						}
-					}
-				}
-			}
-
-			if (bestWater) {
-				float targetWaterHeight = bestWater->GetTransform().GetPosition().y;
-
-				// Only perform expensive/jittery sampling for non-flat water (rivers/sloped)
-				if (bestWater->GetPrimitiveType() != "Plane") {
-					const MeshData& md = bestWater->GetCPUMeshData();
-					if (md.GetVertexCount() > 0) {
-						glm::mat4 invModel = glm::inverse(bestWater->GetWorldMatrix());
-						glm::vec3 localCam = glm::vec3(invModel * glm::vec4(camPos, 1.0f));
-						
-						float closestDistSq = 1e10f;
-						float localY = md.vertices[1];
-						
-						int vCount = md.GetVertexCount();
-						int step = vCount > 2000 ? vCount / 500 : 1; 
-						for (int i = 0; i < vCount; i += step) {
-							int base = i * 14;
-							float dx = md.vertices[base] - localCam.x;
-							float dz = md.vertices[base + 2] - localCam.z;
-							float d2 = dx*dx + dz*dz;
-							if (d2 < closestDistSq) {
-								closestDistSq = d2;
-								localY = md.vertices[base + 1];
-							}
-						}
-						glm::vec4 worldHeightPos = bestWater->GetWorldMatrix() * glm::vec4(0.0f, localY, 0.0f, 1.0f);
-						targetWaterHeight = worldHeightPos.y;
-					} else {
-						glm::vec3 bmin, bmax;
-						bestWater->GetWorldBounds(bmin, bmax);
-						targetWaterHeight = bmax.y;
-					}
-				}
-
-				// Stability smoothing: prevent frame-to-frame height jumps
-				// We use a map to store smoothed heights for each water object individually
-				static std::map<GameObject*, float> smoothedHeights;
-				if (smoothedHeights.find(bestWater) == smoothedHeights.end()) {
-					smoothedHeights[bestWater] = targetWaterHeight;
-				}
-				smoothedHeights[bestWater] = glm::mix(smoothedHeights[bestWater], targetWaterHeight, 0.05f); // Very aggressive smoothing
-				waterHeight = smoothedHeights[bestWater];
-			}
-
-			glBindFramebuffer(GL_FRAMEBUFFER, reflectionFBO);
-			glViewport(0, 0, reflectionWidth, reflectionHeight);
-			glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
-			glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-
-			// RENDER SKY FOR REFLECTIONS
-			if (graphicsSettings.volumetricSkyEnabled)
-			{
-				glDisable(GL_DEPTH_TEST);
-				glDisable(GL_BLEND);
-				
-				// Calculate reflected matrices
-				glm::mat4 reflectionMatrix(1.0f);
-				reflectionMatrix[1][1] = -1.0f;
-				reflectionMatrix[3][1] = 2.0f * waterHeight;
-				glm::mat4 reflectedView = view * reflectionMatrix;
-
-				glm::mat4 invProj = glm::inverse(projection);
-				glm::mat4 invView = glm::inverse(reflectedView);
-
-				if (graphicsSettings.skyboxType == SkyboxType::Atmospheric) 
-				{
-					SetAtmosphericSkyUniforms(invProj, invView, 0);
-				}
-				else if (graphicsSettings.skyboxType == SkyboxType::Universe)
-				{
-					universeSkyShader.UseShader();
-					glUniformMatrix4fv(glGetUniformLocation(universeSkyShader.GetShaderID(), "invProjection"), 1, GL_FALSE, glm::value_ptr(invProj));
-					glUniformMatrix4fv(glGetUniformLocation(universeSkyShader.GetShaderID(), "invView"), 1, GL_FALSE, glm::value_ptr(invView));
-					glUniform1f(glGetUniformLocation(universeSkyShader.GetShaderID(), "time"), (float)glfwGetTime());
-					glUniform1f(glGetUniformLocation(universeSkyShader.GetShaderID(), "starDensity"), graphicsSettings.universeStarDensity);
-					glUniform1f(glGetUniformLocation(universeSkyShader.GetShaderID(), "starBrightness"), graphicsSettings.universeStarBrightness);
-					glUniform1f(glGetUniformLocation(universeSkyShader.GetShaderID(), "nebulaIntensity"), graphicsSettings.universeNebulaIntensity);
-					glUniform1f(glGetUniformLocation(universeSkyShader.GetShaderID(), "universeSpeed"), graphicsSettings.universeSpeed);
-					glUniform3fv(glGetUniformLocation(universeSkyShader.GetShaderID(), "nebulaColor1"), 1, glm::value_ptr(graphicsSettings.universeNebulaColor1));
-					glUniform3fv(glGetUniformLocation(universeSkyShader.GetShaderID(), "nebulaColor2"), 1, glm::value_ptr(graphicsSettings.universeNebulaColor2));
-				}
-
-				RenderQuad();
-				glEnable(GL_DEPTH_TEST);
-			}
-
+		// 1. Reflection pass (while water can be seen)
+		const bool mirror = planarReflection.Update(sceneManager, activeCameraPos, projection, view, deltaTime);
+		sceneManager.SetPlanarReflection(0, planarReflection.GetPlane(), glm::mat4(1.0f));
+		if (mirror) {
 			debugOverlay.BeginPass("Reflection");
-			renderer.ReflectionPass(projection, view, activeCameraPos, sceneManager,
-				mainLight, pointLights, pointLightCount, spotLights, spotLightCount, reflectionWidth, reflectionHeight, waterHeight, &graphicsSettings);
-			// Blurred levels for the lake's rough reflections
-			glBindTexture(GL_TEXTURE_2D, reflectionTexture);
-			glGenerateMipmap(GL_TEXTURE_2D);
-			glBindTexture(GL_TEXTURE_2D, 0);
+			const float scale = glm::clamp(graphicsSettings.waterReflectionScale, 0.25f, 1.0f);
+			planarReflection.Render(sceneManager, projection, view,
+				std::max(1, (int)(currentViewportWidth * scale)), std::max(1, (int)(currentViewportHeight * scale)),
+				[this]() { RenderQuad(); },
+				[&](GLuint fbo, int w, int h, const glm::mat4& proj, const glm::mat4& mirroredView) { RenderSky(reflectionSky, fbo, w, h, proj, mirroredView, false); },
+				[&](const glm::mat4& proj, int w, int h) {
+					renderer.ReflectionPass(proj, view, activeCameraPos, sceneManager,
+						mainLight, pointLights, pointLightCount, spotLights, spotLightCount, w, h, planarReflection.GetPlane(), &graphicsSettings);
+				});
 			debugOverlay.EndPass("Reflection");
+		} else {
+			reflectionSky.InvalidateHistory();
+			planarReflection.InvalidateHistory();
 		}
-		
+
 		// 2. Final Scene Render (Viewport FBO)
 		glBindFramebuffer(GL_FRAMEBUFFER, viewportFBO);
 		glViewport(0, 0, currentViewportWidth, currentViewportHeight);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
-		// Define sky rendering lambda so we can reuse it for both viewports
-		auto renderSky = [&](const glm::mat4& proj, const glm::mat4& vw) {
-			if (!graphicsSettings.volumetricSkyEnabled) return;
-			glDisable(GL_DEPTH_TEST);
-			glDisable(GL_BLEND); // Solid background
-			glm::mat4 invProj = glm::inverse(proj);
-			glm::mat4 invView = glm::inverse(vw);
-
-			if (graphicsSettings.skyboxType == SkyboxType::Atmospheric)
-			{
-				SetAtmosphericSkyUniforms(invProj, invView, (int)skyFrameCounter);
-			}
-			else if (graphicsSettings.skyboxType == SkyboxType::Universe)
-			{
-				universeSkyShader.UseShader();
-				glUniformMatrix4fv(glGetUniformLocation(universeSkyShader.GetShaderID(), "invProjection"), 1, GL_FALSE, glm::value_ptr(invProj));
-				glUniformMatrix4fv(glGetUniformLocation(universeSkyShader.GetShaderID(), "invView"), 1, GL_FALSE, glm::value_ptr(invView));
-				glUniform1f(glGetUniformLocation(universeSkyShader.GetShaderID(), "time"), (float)glfwGetTime());
-				glUniform1f(glGetUniformLocation(universeSkyShader.GetShaderID(), "starDensity"), graphicsSettings.universeStarDensity);
-				glUniform1f(glGetUniformLocation(universeSkyShader.GetShaderID(), "starBrightness"), graphicsSettings.universeStarBrightness);
-				glUniform1f(glGetUniformLocation(universeSkyShader.GetShaderID(), "nebulaIntensity"), graphicsSettings.universeNebulaIntensity);
-				glUniform1f(glGetUniformLocation(universeSkyShader.GetShaderID(), "universeSpeed"), graphicsSettings.universeSpeed);
-				glUniform3fv(glGetUniformLocation(universeSkyShader.GetShaderID(), "nebulaColor1"), 1, glm::value_ptr(graphicsSettings.universeNebulaColor1));
-				glUniform3fv(glGetUniformLocation(universeSkyShader.GetShaderID(), "nebulaColor2"), 1, glm::value_ptr(graphicsSettings.universeNebulaColor2));
-			}
-
-			if (graphicsSettings.skyboxType == SkyboxType::Atmospheric && currentViewportWidth > 1 && currentViewportHeight > 1)
-			{
-				// The ray-marched clouds cost ~4x less at half resolution. Each frame's march is jittered,
-				// so the frames are accumulated (sky_temporal.frag) and the result is upscaled bicubically.
-				int halfW = currentViewportWidth / 2, halfH = currentViewportHeight / 2;
-				if (skyHalfFBO == 0 || skyHalfW != halfW || skyHalfH != halfH) {
-					auto allocTarget = [&](GLuint& fbo, GLuint& tex) {
-						if (fbo == 0) { glGenFramebuffers(1, &fbo); glGenTextures(1, &tex); }
-						glBindTexture(GL_TEXTURE_2D, tex);
-						glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, halfW, halfH, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
-						glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-						glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-						glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-						glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-						glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-						glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tex, 0);
-					};
-					allocTarget(skyHalfFBO, skyHalfTexture);
-					allocTarget(skyHistoryFBO[0], skyHistoryTexture[0]);
-					allocTarget(skyHistoryFBO[1], skyHistoryTexture[1]);
-					skyHalfW = halfW; skyHalfH = halfH;
-					skyHistoryValid = false;
-				}
-				glBindFramebuffer(GL_FRAMEBUFFER, skyHalfFBO);
-				glViewport(0, 0, halfW, halfH);
-				RenderQuad();
-
-				// Temporal resolve: reproject last frame's accumulation by view direction
-				int readIndex = skyHistoryIndex;
-				skyHistoryIndex = 1 - skyHistoryIndex;
-				glm::mat4 viewProjRot = proj * glm::mat4(glm::mat3(vw));
-				glBindFramebuffer(GL_FRAMEBUFFER, skyHistoryFBO[skyHistoryIndex]);
-				skyTemporalShader.UseShader();
-				GLuint tid = skyTemporalShader.GetShaderID();
-				glUniformMatrix4fv(glGetUniformLocation(tid, "invProjection"), 1, GL_FALSE, glm::value_ptr(invProj));
-				glUniformMatrix4fv(glGetUniformLocation(tid, "invView"), 1, GL_FALSE, glm::value_ptr(invView));
-				glUniformMatrix4fv(glGetUniformLocation(tid, "prevViewProjRot"), 1, GL_FALSE, glm::value_ptr(skyPrevViewProjRot));
-				glUniform1f(glGetUniformLocation(tid, "historyWeight"), skyHistoryValid ? 0.9f : 0.0f);
-				glActiveTexture(GL_TEXTURE0);
-				glBindTexture(GL_TEXTURE_2D, skyHalfTexture);
-				glUniform1i(glGetUniformLocation(tid, "currentSky"), 0);
-				glActiveTexture(GL_TEXTURE1);
-				glBindTexture(GL_TEXTURE_2D, skyHistoryTexture[readIndex]);
-				glUniform1i(glGetUniformLocation(tid, "historySky"), 1);
-				RenderQuad();
-				skyPrevViewProjRot = viewProjRot;
-				skyHistoryValid = true;
-				skyFrameCounter++;
-
-				// Bicubic upscale into the viewport
-				glBindFramebuffer(GL_FRAMEBUFFER, viewportFBO);
-				glViewport(0, 0, currentViewportWidth, currentViewportHeight);
-				skyUpsampleShader.UseShader();
-				glUniformMatrix4fv(glGetUniformLocation(skyUpsampleShader.GetShaderID(), "invProjection"), 1, GL_FALSE, glm::value_ptr(invProj));
-				glUniformMatrix4fv(glGetUniformLocation(skyUpsampleShader.GetShaderID(), "invView"), 1, GL_FALSE, glm::value_ptr(invView));
-				glActiveTexture(GL_TEXTURE0);
-				glBindTexture(GL_TEXTURE_2D, skyHistoryTexture[skyHistoryIndex]);
-				glUniform1i(glGetUniformLocation(skyUpsampleShader.GetShaderID(), "skyTexture"), 0);
-				RenderQuad();
-			}
-			else
-			{
-				RenderQuad();
-				skyHistoryValid = false;
-			}
-			glEnable(GL_DEPTH_TEST);
-		};
-
-		// RENDER SKY AS BACKGROUND FOR EDITOR VIEWPORT
-		renderSky(projection, view);
+		// Sky as the background of the viewport
+		RenderSky(viewportSky, viewportFBO, currentViewportWidth, currentViewportHeight, projection, view, true);
 
 		debugOverlay.BeginPass("Main Render");
-		sceneManager.SetReflectionDepthTexture(hasWater ? reflectionDepth : 0);
-		sceneManager.SetReflectionPlaneHeight(waterHeight);
 		renderer.RenderPass(sceneProjection, view, activeCameraPos, sceneManager,
-			mainLight, pointLights, pointLightCount, spotLights, spotLightCount, currentViewportWidth, currentViewportHeight, viewportDepth, reflectionTexture, refractionTexture, activeFrustum, &graphicsSettings);
+			mainLight, pointLights, pointLightCount, spotLights, spotLightCount, currentViewportWidth, currentViewportHeight, viewportDepth, planarReflection.GetColour(), refractionTexture, activeFrustum, &graphicsSettings);
 		debugOverlay.EndPass("Main Render");
 
 		// Ambient occlusion into the lit scene (before the fog: the air in front stays lit)
@@ -880,6 +707,8 @@ void Application::Run()
 			glUniform3fv(glGetUniformLocation(godrayShader.GetShaderID(), "sunDir"), 1, glm::value_ptr(dirToSun));
 			glm::vec3 godraySun = mainLight.GetRenderColour();
 			glUniform3fv(glGetUniformLocation(godrayShader.GetShaderID(), "sunColor"), 1, glm::value_ptr(godraySun));
+			glUniform1i(glGetUniformLocation(godrayShader.GetShaderID(), "skyDrawsSun"), graphicsSettings.volumetricSkyEnabled
+				&& graphicsSettings.skyboxType == SkyboxType::Atmospheric && graphicsSettings.physicalAtmosphere ? 1 : 0);
 
 			// God ray parameters - Linked to sun intensity (Ambient + Diffuse)
 			float sunIntensity = *mainLight.GetAmbientIntensityPtr() + *mainLight.GetDiffuseIntensityPtr();
@@ -887,6 +716,8 @@ void Application::Run()
 			glUniform1f(glGetUniformLocation(godrayShader.GetShaderID(), "decay"), graphicsSettings.godraysDecay);
 			glUniform1f(glGetUniformLocation(godrayShader.GetShaderID(), "density"), graphicsSettings.godraysDensity);
 			glUniform1f(glGetUniformLocation(godrayShader.GetShaderID(), "weight"), sunIntensity * 0.014f);
+			glUniform1f(glGetUniformLocation(godrayShader.GetShaderID(), "sunRays"), graphicsSettings.sunRays);
+			glUniform1f(glGetUniformLocation(godrayShader.GetShaderID(), "sunSize"), graphicsSettings.sunSize);
 
 			// Depth map
 			glActiveTexture(GL_TEXTURE0);
@@ -895,9 +726,9 @@ void Application::Run()
 
 			// Cloud transmittance (alpha of the accumulated sky) turns cloud gaps into light shafts
 			bool cloudMask = graphicsSettings.volumetricSkyEnabled && graphicsSettings.cloudsEnabled
-				&& graphicsSettings.skyboxType == SkyboxType::Atmospheric && skyHistoryValid;
+				&& graphicsSettings.skyboxType == SkyboxType::Atmospheric && viewportSky.GetTexture() != 0;
 			glActiveTexture(GL_TEXTURE1);
-			glBindTexture(GL_TEXTURE_2D, cloudMask ? skyHistoryTexture[skyHistoryIndex] : 0);
+			glBindTexture(GL_TEXTURE_2D, cloudMask ? viewportSky.GetTexture() : 0);
 			glUniform1i(glGetUniformLocation(godrayShader.GetShaderID(), "cloudMask"), 1);
 			glUniform1i(glGetUniformLocation(godrayShader.GetShaderID(), "useCloudMask"), cloudMask ? 1 : 0);
 			glActiveTexture(GL_TEXTURE0);
@@ -1016,7 +847,7 @@ void Application::Run()
 				SetupScene();
 			}
 			globalIllumination.Invalidate();
-			volumetricFog.InvalidateHistory(); taa.Invalidate(); postProcess.Invalidate(); prevSceneColor = 0;
+			volumetricFog.InvalidateHistory(); taa.Invalidate(); planarReflection.InvalidateHistory(); postProcess.Invalidate(); prevSceneColor = 0;
 			if (sceneAction != EditorUI::SceneAction::Save) nodeEditorUI.ResetHistory(); // Graph undo belongs to the old scene
 			editorUI.ClearPendingSceneAction();
 		}
@@ -1091,35 +922,6 @@ void Application::InitViewportFBO()
 	InitRefractionFBO();
 }
 
-void Application::InitReflectionFBO()
-{
-	glGenFramebuffers(1, &reflectionFBO);
-	glBindFramebuffer(GL_FRAMEBUFFER, reflectionFBO);
-
-	reflectionWidth = 1920 / 2;
-	reflectionHeight = 1080 / 2;
-
-	glGenTextures(1, &reflectionTexture);
-	glBindTexture(GL_TEXTURE_2D, reflectionTexture);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, reflectionWidth, reflectionHeight, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
-	// Mip-mapped every frame after the reflection pass: the lake blurs it by its ripple roughness
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, reflectionTexture, 0);
-
-	glGenTextures(1, &reflectionDepth);
-	glBindTexture(GL_TEXTURE_2D, reflectionDepth);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, reflectionWidth, reflectionHeight, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, reflectionDepth, 0);
-
-	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-		printf("Reflection Framebuffer not complete!\n");
-
-	glBindFramebuffer(GL_FRAMEBUFFER, 0);
-}
-
 void Application::InitRefractionFBO()
 {
 	glGenTextures(1, &refractionTexture);
@@ -1145,21 +947,6 @@ void Application::ResizeRefractionFBO(int width, int height)
 
 	glBindTexture(GL_TEXTURE_2D, refractionTexture);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, refractionWidth, refractionHeight, 0, GL_RGBA, GL_HALF_FLOAT, NULL); // Copy of the HDR viewport
-}
-
-void Application::ResizeReflectionFBO(int width, int height)
-{
-	if (reflectionTexture == 0 || width <= 0 || height <= 0) return;
-	if (width == reflectionWidth && height == reflectionHeight) return;
-	
-	reflectionWidth = width;
-	reflectionHeight = height;
-
-	glBindTexture(GL_TEXTURE_2D, reflectionTexture);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, reflectionWidth, reflectionHeight, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
-	
-	glBindTexture(GL_TEXTURE_2D, reflectionDepth);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, reflectionWidth, reflectionHeight, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
 }
 
 void Application::ResizeViewportFBO(int width, int height)
@@ -1194,12 +981,11 @@ void Application::InitPostEffects()
 	godrayShader.CreateFromFiles(am->GetShaderPath("godrays.vert").c_str(), am->GetShaderPath("godrays.frag").c_str());
 	volumetricSkyShader.CreateFromFiles(am->GetShaderPath("volumetric_sky.vert").c_str(), am->GetShaderPath("volumetric_sky.frag").c_str());
 	universeSkyShader.CreateFromFiles(am->GetShaderPath("volumetric_sky.vert").c_str(), am->GetShaderPath("universe_sky.frag").c_str());
-	skyTemporalShader.CreateFromFiles(am->GetShaderPath("volumetric_sky.vert").c_str(), am->GetShaderPath("sky_temporal.frag").c_str());
-	skyUpsampleShader.CreateFromFiles(am->GetShaderPath("volumetric_sky.vert").c_str(), am->GetShaderPath("sky_upsample.frag").c_str());
-	cloudNoiseShader.CreateComputeShader(am->GetShaderPath("cloud_noise.glsl").c_str());
-	InitCloudNoise();
+	viewportSky.Init();
+	reflectionSky.Init();
+	clouds.Init();
 	// The renderer's sky cubemap (water and material reflections) draws the same clouds
-	renderer.SetCloudNoise(cloudShapeNoiseTex, cloudDetailNoiseTex);
+	renderer.SetClouds(&clouds);
 	cloudShadows.Init();
 	taa.Init();
 	postProcess.Init();
@@ -1208,31 +994,45 @@ void Application::InitPostEffects()
 	globalIllumination.Init();
 }
 
-void Application::InitCloudNoise()
+void Application::RenderSky(SkyPass& pass, GLuint fbo, int width, int height, const glm::mat4& proj, const glm::mat4& vw, bool sunDisc)
 {
-	// Shape volume: 128^3 Perlin-Worley + Worley fBm, detail volume: 64^3 Worley fBm. Both tile.
-	auto generate = [&](GLuint& tex, int size, int mode) {
-		glGenTextures(1, &tex);
-		glBindTexture(GL_TEXTURE_3D, tex);
-		glTexStorage3D(GL_TEXTURE_3D, 1 + (int)std::floor(std::log2((float)size)), GL_RGBA8, size, size, size);
-		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_REPEAT);
-		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_REPEAT);
-		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_REPEAT);
-		if (cloudNoiseShader.GetShaderID() == 0) return;
-		cloudNoiseShader.UseShader();
-		glUniform1i(glGetUniformLocation(cloudNoiseShader.GetShaderID(), "mode"), mode);
-		glUniform1i(glGetUniformLocation(cloudNoiseShader.GetShaderID(), "size"), size);
-		glBindImageTexture(0, tex, 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA8);
-		glDispatchCompute((size + 3) / 4, (size + 3) / 4, (size + 3) / 4);
-		glMemoryBarrier(GL_TEXTURE_FETCH_BARRIER_BIT | GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
-		glGenerateMipmap(GL_TEXTURE_3D);
-	};
-	generate(cloudShapeNoiseTex, 128, 0);
-	generate(cloudDetailNoiseTex, 64, 1);
-	glBindTexture(GL_TEXTURE_3D, 0);
-	glUseProgram(0);
+	if (!graphicsSettings.volumetricSkyEnabled) return;
+	if (graphicsSettings.skyboxType == SkyboxType::Atmospheric) {
+		// The sun's disc, the moon and the stars, but not in a mirror: the water adds the sun's glint itself
+		SkyPass::Celestial celestial;
+		if (sunDisc && graphicsSettings.physicalAtmosphere) {
+			celestial.atmosphere = &renderer.GetAtmosphere();
+			celestial.toSun = -glm::normalize(*mainLight.GetDirectionPtr());
+			celestial.cameraPos = glm::vec3(glm::inverse(vw)[3]);
+			celestial.time = (float)glfwGetTime();
+			celestial.sunSize = graphicsSettings.sunSize;
+			celestial.sunGlow = graphicsSettings.sunGlow;
+		}
+		pass.Render(fbo, width, height, proj, vw,
+			[&](const glm::mat4& invProj, const glm::mat4& invView, int frame) { SetAtmosphericSkyUniforms(invProj, invView, frame); }, celestial, renderer.GetWind().GetCloudDrift(),
+			[this]() { RenderQuad(); });
+		return;
+	}
+	pass.InvalidateHistory();
+	if (graphicsSettings.skyboxType == SkyboxType::Universe) {
+		universeSkyShader.UseShader();
+		const GLuint id = universeSkyShader.GetShaderID();
+		glUniformMatrix4fv(glGetUniformLocation(id, "invProjection"), 1, GL_FALSE, glm::value_ptr(glm::inverse(proj)));
+		glUniformMatrix4fv(glGetUniformLocation(id, "invView"), 1, GL_FALSE, glm::value_ptr(glm::inverse(vw)));
+		glUniform1f(glGetUniformLocation(id, "time"), (float)glfwGetTime());
+		glUniform1f(glGetUniformLocation(id, "starDensity"), graphicsSettings.universeStarDensity);
+		glUniform1f(glGetUniformLocation(id, "starBrightness"), graphicsSettings.universeStarBrightness);
+		glUniform1f(glGetUniformLocation(id, "nebulaIntensity"), graphicsSettings.universeNebulaIntensity);
+		glUniform1f(glGetUniformLocation(id, "universeSpeed"), graphicsSettings.universeSpeed);
+		glUniform3fv(glGetUniformLocation(id, "nebulaColor1"), 1, glm::value_ptr(graphicsSettings.universeNebulaColor1));
+		glUniform3fv(glGetUniformLocation(id, "nebulaColor2"), 1, glm::value_ptr(graphicsSettings.universeNebulaColor2));
+	}
+	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+	glViewport(0, 0, width, height);
+	glDisable(GL_DEPTH_TEST);
+	glDisable(GL_BLEND);
+	RenderQuad();
+	glEnable(GL_DEPTH_TEST);
 }
 
 void Application::SetAtmosphericSkyUniforms(const glm::mat4& invProj, const glm::mat4& invView, int jitterFrame)
@@ -1246,13 +1046,8 @@ void Application::SetAtmosphericSkyUniforms(const glm::mat4& invProj, const glm:
 	glUniform3fv(glGetUniformLocation(id, "sunDir"), 1, glm::value_ptr(dirToSun));
 	glUniform3fv(glGetUniformLocation(id, "sunColor"), 1, glm::value_ptr(*mainLight.GetColourPtr()));
 
-	glUniform1f(glGetUniformLocation(id, "time"), (float)glfwGetTime());
 	glUniform1i(glGetUniformLocation(id, "jitterFrame"), jitterFrame);
 	glUniform1i(glGetUniformLocation(id, "cloudsEnabled"), graphicsSettings.cloudsEnabled ? 1 : 0);
-	glUniform1f(glGetUniformLocation(id, "cloudsDensity"), graphicsSettings.cloudsDensity);
-	glUniform1f(glGetUniformLocation(id, "cloudsLayer"), graphicsSettings.cloudsLayer);
-	glUniform1f(glGetUniformLocation(id, "cloudsSpeed"), graphicsSettings.cloudsSpeed);
-	glUniform1f(glGetUniformLocation(id, "cloudsSharpness"), graphicsSettings.cloudsSharpness);
 	glUniform3fv(glGetUniformLocation(id, "zenithDay"), 1, glm::value_ptr(graphicsSettings.zenithDay));
 	glUniform3fv(glGetUniformLocation(id, "horizonDay"), 1, glm::value_ptr(graphicsSettings.horizonDay));
 	glUniform3fv(glGetUniformLocation(id, "zenithSunset"), 1, glm::value_ptr(graphicsSettings.zenithSunset));
@@ -1263,14 +1058,7 @@ void Application::SetAtmosphericSkyUniforms(const glm::mat4& invProj, const glm:
 	glUniform3fv(glGetUniformLocation(id, "cameraWorldPos"), 1, glm::value_ptr(glm::vec3(invView[3])));
 	renderer.GetAtmosphere().Bind(id);
 
-	// High units so the noise volumes never collide with material/shadow bindings
-	glActiveTexture(GL_TEXTURE0 + 40);
-	glBindTexture(GL_TEXTURE_3D, cloudShapeNoiseTex);
-	glUniform1i(glGetUniformLocation(id, "cloudShapeNoise"), 40);
-	glActiveTexture(GL_TEXTURE0 + 41);
-	glBindTexture(GL_TEXTURE_3D, cloudDetailNoiseTex);
-	glUniform1i(glGetUniformLocation(id, "cloudDetailNoise"), 41);
-	glActiveTexture(GL_TEXTURE0);
+	clouds.Bind(id, graphicsSettings, (float)glfwGetTime());
 }
 
 void Application::RenderQuad()
@@ -1336,11 +1124,19 @@ void Application::LoadGraphicsSettings()
 		if (j.contains("exposureStrength")) graphicsSettings.exposureStrength = j["exposureStrength"];
 		if (j.contains("exposureRange")) graphicsSettings.exposureRange = j["exposureRange"];
 		if (j.contains("exposureAdaptSpeed")) graphicsSettings.exposureAdaptSpeed = j["exposureAdaptSpeed"];
+		if (j.contains("bloomIntensity")) graphicsSettings.bloomIntensity = j["bloomIntensity"];
+		if (j.contains("bloomSpread")) graphicsSettings.bloomSpread = j["bloomSpread"];
+		if (j.contains("sunSize")) graphicsSettings.sunSize = j["sunSize"];
+		if (j.contains("sunGlow")) graphicsSettings.sunGlow = j["sunGlow"];
+		if (j.contains("sunRays")) graphicsSettings.sunRays = j["sunRays"];
 		if (j.contains("renderDistance")) graphicsSettings.renderDistance = j["renderDistance"];
 		if (j.contains("detailDistance")) graphicsSettings.detailDistance = j["detailDistance"];
 		if (j.contains("detailDensity")) graphicsSettings.detailDensity = j["detailDensity"];
 		if (j.contains("impostors")) graphicsSettings.impostors = j["impostors"];
 		if (j.contains("impostorResolution")) graphicsSettings.impostorResolution = j["impostorResolution"];
+		if (j.contains("waterReflectionScale")) graphicsSettings.waterReflectionScale = j["waterReflectionScale"];
+		if (j.contains("waterCaustics")) graphicsSettings.waterCaustics = j["waterCaustics"];
+		if (j.contains("shadowSpreadUpdates")) graphicsSettings.shadowSpreadUpdates = j["shadowSpreadUpdates"];
 		if (j.contains("waterDetail")) graphicsSettings.waterDetail = j["waterDetail"];
 		if (j.contains("windSpeed")) graphicsSettings.windSpeed = j["windSpeed"];
 		if (j.contains("windDirection")) graphicsSettings.windDirection = j["windDirection"];
@@ -1386,6 +1182,7 @@ void Application::LoadGraphicsSettings()
 		if (j.contains("cloudsLayer")) graphicsSettings.cloudsLayer = j["cloudsLayer"];
 		if (j.contains("cloudsSpeed")) graphicsSettings.cloudsSpeed = j["cloudsSpeed"];
 		if (j.contains("cloudsSharpness")) graphicsSettings.cloudsSharpness = j["cloudsSharpness"];
+		if (j.contains("cloudsHigh")) graphicsSettings.cloudsHigh = j["cloudsHigh"];
 		if (j.contains("cloudShadowsEnabled")) graphicsSettings.cloudShadowsEnabled = j["cloudShadowsEnabled"];
 		if (j.contains("cloudShadowStrength")) graphicsSettings.cloudShadowStrength = j["cloudShadowStrength"];
 
@@ -1449,11 +1246,19 @@ void Application::SaveGraphicsSettings()
 	j["exposureStrength"] = graphicsSettings.exposureStrength;
 	j["exposureRange"] = graphicsSettings.exposureRange;
 	j["exposureAdaptSpeed"] = graphicsSettings.exposureAdaptSpeed;
+	j["bloomIntensity"] = graphicsSettings.bloomIntensity;
+	j["bloomSpread"] = graphicsSettings.bloomSpread;
+	j["sunSize"] = graphicsSettings.sunSize;
+	j["sunGlow"] = graphicsSettings.sunGlow;
+	j["sunRays"] = graphicsSettings.sunRays;
 	j["renderDistance"] = graphicsSettings.renderDistance;
 	j["detailDistance"] = graphicsSettings.detailDistance;
 	j["detailDensity"] = graphicsSettings.detailDensity;
 	j["impostors"] = graphicsSettings.impostors;
 	j["impostorResolution"] = graphicsSettings.impostorResolution;
+	j["waterReflectionScale"] = graphicsSettings.waterReflectionScale;
+	j["waterCaustics"] = graphicsSettings.waterCaustics;
+	j["shadowSpreadUpdates"] = graphicsSettings.shadowSpreadUpdates;
 	j["waterDetail"] = graphicsSettings.waterDetail;
 	j["windSpeed"] = graphicsSettings.windSpeed;
 	j["windDirection"] = graphicsSettings.windDirection;
@@ -1499,6 +1304,7 @@ void Application::SaveGraphicsSettings()
 	j["cloudsLayer"] = graphicsSettings.cloudsLayer;
 	j["cloudsSpeed"] = graphicsSettings.cloudsSpeed;
 	j["cloudsSharpness"] = graphicsSettings.cloudsSharpness;
+	j["cloudsHigh"] = graphicsSettings.cloudsHigh;
 	j["cloudShadowsEnabled"] = graphicsSettings.cloudShadowsEnabled;
 	j["cloudShadowStrength"] = graphicsSettings.cloudShadowStrength;
 
@@ -1612,24 +1418,25 @@ void Application::SetupModernNodeTheme()
 
 void Application::Shutdown()
 {
+	// Background world generation stops while GL is still alive
+	ChunkWorld::Get().End(sceneManager);
+
 	if (viewportFBO) glDeleteFramebuffers(1, &viewportFBO);
 	if (viewportTexture) glDeleteTextures(1, &viewportTexture);
 	if (viewportDepth) glDeleteTextures(1, &viewportDepth);
 	if (refractionTexture) glDeleteTextures(1, &refractionTexture);
 
 
-	if (skyHalfFBO) glDeleteFramebuffers(1, &skyHalfFBO);
-	if (skyHalfTexture) glDeleteTextures(1, &skyHalfTexture);
-	glDeleteFramebuffers(2, skyHistoryFBO);
-	glDeleteTextures(2, skyHistoryTexture);
+	viewportSky.Shutdown();
+	reflectionSky.Shutdown();
+	planarReflection.Shutdown();
 	cloudShadows.Shutdown();
 	taa.Shutdown();
 	postProcess.Shutdown();
 	ambientOcclusion.Shutdown();
 	reflections.Shutdown();
 	globalIllumination.Shutdown();
-	if (cloudShapeNoiseTex) glDeleteTextures(1, &cloudShapeNoiseTex);
-	if (cloudDetailNoiseTex) glDeleteTextures(1, &cloudDetailNoiseTex);
+	clouds.Shutdown();
 	if (quadVAO) glDeleteVertexArrays(1, &quadVAO);
 	if (quadVBO) glDeleteBuffers(1, &quadVBO);
 
@@ -1699,7 +1506,7 @@ void Application::StartPlayMode()
 	printf("[Application] Entering Play Mode.\n");
 	playState = PlayState::PlayMode;
 	lastActiveViewportTab = -1; // Reset tab tracking
-	volumetricFog.InvalidateHistory(); taa.Invalidate(); postProcess.Invalidate(); prevSceneColor = 0; // Camera cut: last frame's fog belongs to the editor camera
+	volumetricFog.InvalidateHistory(); taa.Invalidate(); planarReflection.InvalidateHistory(); postProcess.Invalidate(); prevSceneColor = 0; // Camera cut: last frame's fog belongs to the editor camera
 
 	// Backup all object transforms so we can restore them when stopping
 	transformBackups.clear();
@@ -1713,17 +1520,21 @@ void Application::StartPlayMode()
 	}
 
 	ScriptEngine::GetInstance().ResetClock();
+	PhysicsSystem::GetInstance().ResetAccumulator();
+	PhysicsSystem::GetInstance().ClearContacts();
 
-	// Sync/Recreate Jolt bodies for any pre-existing RigidBodies, and Reload Lua scripts
+	// Sync/Recreate Jolt bodies for any pre-existing RigidBodies, start AudioSources, and Reload Lua scripts
 	for (auto* obj : sceneManager.GetObjects())
 	{
 		if (auto* rb = obj->GetComponent<RigidBody>())
 		{
 			rb->RecreateBody();
 		}
-		// Every script on the object runs (not only the first one)
 		for (const auto& comp : obj->GetComponents())
+		{
+			if (auto* audio = dynamic_cast<AudioSource*>(comp.get())) audio->OnPlayStart();
 			if (auto* script = dynamic_cast<LuaScriptComponent*>(comp.get())) script->ReloadScript();
+		}
 	}
 
 	Player* player = sceneManager.FindPlayer();
@@ -1759,7 +1570,7 @@ void Application::StopPlayMode()
 	printf("[Application] Exiting Play Mode.\n");
 	playState = PlayState::EditMode;
 	lastActiveViewportTab = -1; // Reset tab tracking
-	volumetricFog.InvalidateHistory(); taa.Invalidate(); postProcess.Invalidate(); prevSceneColor = 0;
+	volumetricFog.InvalidateHistory(); taa.Invalidate(); planarReflection.InvalidateHistory(); postProcess.Invalidate(); prevSceneColor = 0;
 
 	// Restore all object transforms to their pre-play state
 	for (auto& [obj, backup] : transformBackups)
@@ -1776,10 +1587,24 @@ void Application::StopPlayMode()
 	}
 	transformBackups.clear();
 
-	// Scripts stop running: saving a script in edit mode must not start it
+	// What scripts spawned (streamed terrain chunks, world chunks...) goes with Play mode
+	ScriptEngine::GetInstance().CleanupPlaySpawns(sceneManager);
+	TerrainChunks::Get().CancelAll();
+	ChunkWorld::Get().End(sceneManager);
+
+	// Scripts and audio stop running: saving a script in edit mode must not start it
 	for (auto* obj : sceneManager.GetObjects())
+	{
 		for (const auto& comp : obj->GetComponents())
+		{
 			if (auto* script = dynamic_cast<LuaScriptComponent*>(comp.get())) script->Stop();
+			if (auto* audio = dynamic_cast<AudioSource*>(comp.get())) audio->OnPlayStop();
+			if (auto* player = dynamic_cast<Player*>(comp.get())) player->DestroyCharacter();
+		}
+	}
+	AudioSystem::GetInstance().StopAll();
+	PhysicsSystem::GetInstance().ResetAccumulator();
+	PhysicsSystem::GetInstance().ClearContacts();
 
 	// Restore cursor for editor interaction
 	glfwSetInputMode(mainWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);

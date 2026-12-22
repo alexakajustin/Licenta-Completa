@@ -4,6 +4,8 @@
 #include <string>
 #include <sol/sol.hpp>
 
+struct RaycastHit;
+
 /**
  * @class LuaScriptComponent
  * @brief Allows a GameObject to run Lua scripts, hooking into Start and Update.
@@ -38,10 +40,24 @@ public:
     sol::environment& GetEnvironment() { return env; }
     bool IsRunning() const { return env.valid(); }
 
+    // Physics collision & trigger callbacks (invoked on main thread when running)
+    void OnCollisionEnter(GameObject* other, const RaycastHit& hit);
+    void OnCollisionStay(GameObject* other, const RaycastHit& hit);
+    void OnCollisionExit(GameObject* other);
+    void OnTriggerEnter(GameObject* other);
+    void OnTriggerStay(GameObject* other);
+    void OnTriggerExit(GameObject* other);
+
 private:
     std::string filepath;
     sol::environment env;
     
     sol::protected_function startFunc;
     sol::protected_function updateFunc;
+    sol::protected_function collisionEnterFunc;
+    sol::protected_function collisionStayFunc;
+    sol::protected_function collisionExitFunc;
+    sol::protected_function triggerEnterFunc;
+    sol::protected_function triggerStayFunc;
+    sol::protected_function triggerExitFunc;
 };

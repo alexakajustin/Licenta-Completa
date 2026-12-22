@@ -57,14 +57,20 @@ void main()
     // Normal from the depth: on each axis the neighbour closest in depth (same surface)
     vec3 pr = ViewPos(p + ivec2(1, 0)), pl = ViewPos(p - ivec2(1, 0));
     vec3 pu = ViewPos(p + ivec2(0, 1)), pd = ViewPos(p - ivec2(0, 1));
-    vec3 dx = abs(pr.z - P.z) < abs(P.z - pl.z) ? pr - P : P - pl;
-    vec3 dy = abs(pu.z - P.z) < abs(P.z - pd.z) ? pu - P : P - pd;
+    // (On the screen's edge only one neighbour exists. The other one is clamped onto the pixel itself,
+    // always the closest: no normal at all, and a dark flickering line along the left and bottom edges)
+    bool right = p.x <= 0 || (p.x < gMaxP.x && abs(pr.z - P.z) < abs(P.z - pl.z));
+    bool up = p.y <= 0 || (p.y < gMaxP.y && abs(pu.z - P.z) < abs(P.z - pd.z));
+    vec3 dx = right ? pr - P : P - pl;
+    vec3 dy = up ? pu - P : P - pd;
     vec3 N = normalize(cross(dx, dy));
     vec3 V = normalize(-P);
     if (dot(N, V) < 0.0) N = -N;
 
     float screenRadius = radius * projScale / max(viewDepth, 1e-3); // Pixels
-    if (screenRadius < 1.5) { FragColor = vec2(1.0, viewDepth); return; }
+    if (screenRadius < 2.0) { FragColor = vec2(1.0, viewDepth); return; }
+    // A few pixels cannot tell a crevice from the slope of the ground: fades out before that
+    float known = smoothstep(2.0, 7.0, screenRadius);
     screenRadius = min(screenRadius, 192.0);
 
     float falloffRange = falloff * radius;
@@ -95,18 +101,21 @@ void main()
             s = s * s;                                   // Denser near the pixel
             vec2 offset = omega * (s * screenRadius + 1.0);
             ivec2 o = ivec2(round(offset));
+            // Past the screen's edge nothing is known: open
+            bool in0 = all(greaterThanEqual(p + o, ivec2(0))) && all(lessThanEqual(p + o, gMaxP));
+            bool in1 = all(greaterThanEqual(p - o, ivec2(0))) && all(lessThanEqual(p - o, gMaxP));
 
             vec3 d0 = ViewPos(p + o) - P;
             float l0 = length(d0);
             float c0 = dot(d0, V) / max(l0, 1e-4);
             c0 = mix(low0, c0, clamp(l0 * falloffMul + falloffAdd, 0.0, 1.0));
-            hc0 = max(hc0, c0);
+            if (in0) hc0 = max(hc0, c0);
 
             vec3 d1 = ViewPos(p - o) - P;
             float l1 = length(d1);
             float c1 = dot(d1, V) / max(l1, 1e-4);
             c1 = mix(low1, c1, clamp(l1 * falloffMul + falloffAdd, 0.0, 1.0));
-            hc1 = max(hc1, c1);
+            if (in1) hc1 = max(hc1, c1);
         }
 
         float h0 = -acos(clamp(hc1, -1.0, 1.0));
@@ -119,5 +128,5 @@ void main()
         visibility += projLen * (arc0 + arc1);
     }
     visibility /= float(SLICES);
-    FragColor = vec2(clamp(visibility, 0.0, 1.0), viewDepth);
+    FragColor = vec2(mix(1.0, clamp(visibility, 0.0, 1.0), known), viewDepth);
 }

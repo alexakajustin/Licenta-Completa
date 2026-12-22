@@ -26,6 +26,7 @@ uniform mat4 projection;
 uniform mat4 view;
 uniform mat4 directionalLightTransform[4];
 uniform vec4 clipPlane;
+#include "reflection_clip.glsl"
 
 // The scene's wind (wind.glsl). Plants (set per instanced group): 0 still, 1 grass, 2 plant
 // (trunk + branches: bark), 3 plant leaves (+ flutter). Base and height are the whole plant's
@@ -120,7 +121,7 @@ void main()
     modelMatrix[2] = vec4(rotMat[2] * instanceScale, 0.0);
     modelMatrix[3] = vec4(instancePos, 1.0);
     
-    gl_ClipDistance[0] = dot(vec4(worldPos, 1.0), clipPlane);
+    gl_ClipDistance[0] = ReflectionClipDistance(worldPos, clipPlane);
     gl_Position = projection * view * vec4(worldPos, 1.0);
     // DirectionalLightSpacePos calculation removed for CSM
     

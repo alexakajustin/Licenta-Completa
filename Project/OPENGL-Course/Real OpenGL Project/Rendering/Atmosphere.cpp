@@ -12,6 +12,10 @@ namespace
 	constexpr int MULTISCATTER_SIZE = 32;
 	constexpr int SKYVIEW_W = 192, SKYVIEW_H = 108;
 	constexpr float BOTTOM = 6360000.0f, TOP = 6460000.0f;
+	// The scene's sun (diffuse intensity 2, display-encoded: 2^2.2 / the white surface's 1 / pi) is an
+	// illuminance of about 14 in linear light. Sky and clouds take the same sun at the default sky
+	// intensity (3): lit less, a sky 5 times too dark stood over the ground - navy at noon
+	constexpr float SUN_PER_INTENSITY = 4.2f;
 	constexpr float RAYLEIGH_HEIGHT = 8000.0f, MIE_HEIGHT = 1200.0f;
 
 	void MakeTarget(GLuint& tex, GLuint& fbo, int w, int h)
@@ -83,6 +87,8 @@ void Atmosphere::SetCommon(GLuint program, const Params& p) const
 	glUniform1f(U("mieG"), 0.8f);
 	glUniform3fv(U("ozoneAbsorption"), 1, glm::value_ptr(p.ozone));
 	glUniform3f(U("groundAlbedo"), 0.3f, 0.3f, 0.3f);
+	glUniform3f(U("groundSeen"), 0.10f, 0.12f, 0.09f); // Forests and fields
+	glUniform1f(U("landHaze"), aerialScale);
 	glUniform3fv(U("sunIlluminance"), 1, glm::value_ptr(sunIlluminance));
 	glUniform1f(U("sunAngularRadius"), 0.0047f);
 }
@@ -97,7 +103,7 @@ void Atmosphere::DrawQuad()
 void Atmosphere::Update(const GraphicsSettings& gs, const glm::vec3& toSun, const glm::vec3& cameraPos)
 {
 	if (!quadVAO) return;
-	sunIlluminance = glm::vec3(std::max(gs.skyIntensity, 0.0f));
+	sunIlluminance = glm::vec3(std::max(gs.skyIntensity, 0.0f) * SUN_PER_INTENSITY);
 	aerialScale = std::max(gs.aerialPerspectiveScale, 0.0f);
 	lastToSun = toSun;
 	Params p = MakeParams(gs);
@@ -233,7 +239,7 @@ void Atmosphere::ReadSkyIrradiance(float cameraAltitude)
 	// horizon; its columns the azimuth from the sun over half the circle (the sky is symmetric)
 	float r = BOTTOM + std::max(cameraAltitude, 1.0f);
 	float horizon = std::acos(glm::clamp(std::sqrt(std::max(r * r - BOTTOM * BOTTOM, 0.0f)) / r, -1.0f, 1.0f));
-	float horizonAngle = 0.5f * 3.14159265f + horizon;
+	float horizonAngle = 3.14159265f - horizon;
 	glm::dvec3 sum(0.0);
 	for (int y = 0; y < SKYVIEW_H / 2; y++) {
 		float v0 = (float)y / SKYVIEW_H, v1 = (float)(y + 1) / SKYVIEW_H;

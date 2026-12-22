@@ -15,6 +15,7 @@
 #include "Scene/Player.h"
 #include "Scene/Planet.h"
 #include "Scene/LuaScriptComponent.h"
+#include "Scene/AudioSource.h"
 #include "Lighting/LightObject.h"
 #include "Lighting/DirectionalLight.h"
 #include "Lighting/PointLight.h"
@@ -241,6 +242,7 @@ bool SceneSerializer::SaveScene(const std::string& filePath, SceneManager& scene
 				layerJson["invert"] = layer.invert;
 				layerJson["displacementMapPath"] = layer.displacementMapPath;
 				layerJson["displacementScale"] = layer.displacementScale;
+				layerJson["breakRepetition"] = layer.breakRepetition;
 				layersArray.push_back(layerJson);
 			}
 			objJson["textureLayers"] = layersArray;
@@ -274,6 +276,8 @@ bool SceneSerializer::SaveScene(const std::string& filePath, SceneManager& scene
 					if (cc) {
 						cJson["height"] = cc->height;
 						cJson["radius"] = cc->radius;
+						cJson["offset"] = { cc->offset.x, cc->offset.y, cc->offset.z };
+						cJson["isTrigger"] = cc->isTrigger;
 					}
 				} else if (comp->GetName() == "Player") {
 					Player* p = dynamic_cast<Player*>(comp.get());
@@ -281,8 +285,20 @@ bool SceneSerializer::SaveScene(const std::string& filePath, SceneManager& scene
 						cJson["moveSpeed"] = p->GetMoveSpeed();
 						cJson["turnSpeed"] = p->GetTurnSpeed();
 						cJson["eyeHeight"] = p->GetEyeHeight();
+						cJson["radius"] = p->GetRadius();
 						cJson["jumpForce"] = p->GetJumpForce();
 						cJson["gravity"] = p->GetGravity();
+						cJson["stepHeight"] = p->GetStepHeight();
+						cJson["maxSlopeAngle"] = p->GetMaxSlopeAngle();
+						cJson["steepClimbHeight"] = p->GetSteepClimbHeight();
+						cJson["sprintMultiplier"] = p->GetSprintMultiplier();
+						cJson["crouchMultiplier"] = p->GetCrouchMultiplier();
+						cJson["crouchHeight"] = p->GetCrouchHeight();
+						cJson["accelerationTime"] = p->GetAccelerationTime();
+						cJson["brakingTime"] = p->GetBrakingTime();
+						cJson["airControl"] = p->GetAirControl();
+						cJson["cameraSmoothing"] = p->GetCameraSmoothing();
+						cJson["headBob"] = p->GetHeadBob();
 					}
 				} else if (comp->GetName() == "RigidBody") {
 					RigidBody* rb = dynamic_cast<RigidBody*>(comp.get());
@@ -297,6 +313,18 @@ bool SceneSerializer::SaveScene(const std::string& filePath, SceneManager& scene
 					LuaScriptComponent* sc = dynamic_cast<LuaScriptComponent*>(comp.get());
 					if (sc) {
 						cJson["filepath"] = sc->GetFilepath();
+					}
+				} else if (comp->GetName() == "AudioSource") {
+					AudioSource* as = dynamic_cast<AudioSource*>(comp.get());
+					if (as) {
+						cJson["clipPath"] = as->GetClipPath();
+						cJson["volume"] = as->GetVolume();
+						cJson["pitch"] = as->GetPitch();
+						cJson["minDistance"] = as->GetMinDistance();
+						cJson["maxDistance"] = as->GetMaxDistance();
+						cJson["spatial"] = as->IsSpatial();
+						cJson["loop"] = as->IsLooping();
+						cJson["playOnStart"] = as->GetPlayOnStart();
 					}
 				}
 				compsArray.push_back(cJson);
@@ -754,6 +782,8 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 					layer.slopeMax = layerJson.value("slopeMax", 0.5f);
 					layer.invert = layerJson.value("invert", false);
 					layer.displacementScale = layerJson.value("displacementScale", 0.05f);
+					// Older scenes: on for blended ground, off for an object with a single layer (it may be bricks)
+					layer.breakRepetition = layerJson.value("breakRepetition", objJson["textureLayers"].size() > 1);
 					obj->AddTextureLayer(layer);
 				}
 			}
@@ -788,15 +818,41 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 							CapsuleCollider* cc = obj->AddComponent<CapsuleCollider>();
 							cc->height = cJson.value("height", 1.7f);
 							cc->radius = cJson.value("radius", 0.5f);
+							if (cJson.contains("offset")) {
+								auto& o = cJson["offset"];
+								cc->offset = glm::vec3(o[0].get<float>(), o[1].get<float>(), o[2].get<float>());
+							}
+							cc->isTrigger = cJson.value("isTrigger", false);
 						} else if (type == "MeshCollider") {
 							obj->AddComponent<MeshCollider>();
 						} else if (type == "Player") {
 							Player* p = obj->AddComponent<Player>();
 							p->SetMoveSpeed(cJson.value("moveSpeed", 5.0f));
-							p->SetTurnSpeed(cJson.value("turnSpeed", 50.0f));
+							p->SetTurnSpeed(cJson.value("turnSpeed", 0.15f));
 							p->SetEyeHeight(cJson.value("eyeHeight", 1.7f));
-							p->SetJumpForce(cJson.value("jumpForce", 5.0f));
-							p->SetGravity(cJson.value("gravity", 9.8f));
+							p->SetRadius(cJson.value("radius", 0.3f));
+							p->SetJumpForce(cJson.value("jumpForce", 6.0f));
+							p->SetGravity(cJson.value("gravity", 15.0f));
+							p->SetStepHeight(cJson.value("stepHeight", 0.4f));
+							p->SetMaxSlopeAngle(cJson.value("maxSlopeAngle", 50.0f));
+							p->SetSteepClimbHeight(cJson.value("steepClimbHeight", 1.5f));
+							p->SetSprintMultiplier(cJson.value("sprintMultiplier", 2.5f));
+							p->SetCrouchMultiplier(cJson.value("crouchMultiplier", 0.5f));
+							p->SetCrouchHeight(cJson.value("crouchHeight", 0.6f));
+							p->SetAccelerationTime(cJson.value("accelerationTime", 0.1f));
+							p->SetBrakingTime(cJson.value("brakingTime", 0.08f));
+							p->SetAirControl(cJson.value("airControl", 0.35f));
+							p->SetCameraSmoothing(cJson.value("cameraSmoothing", 1.0f));
+							p->SetHeadBob(cJson.value("headBob", 0.3f));
+						} else if (type == "AudioSource") {
+							AudioSource* as = obj->AddComponent<AudioSource>(cJson.value("clipPath", ""));
+							as->SetVolume(cJson.value("volume", 1.0f));
+							as->SetPitch(cJson.value("pitch", 1.0f));
+							as->SetMinDistance(cJson.value("minDistance", 1.0f));
+							as->SetMaxDistance(cJson.value("maxDistance", 50.0f));
+							as->SetSpatial(cJson.value("spatial", true));
+							as->SetLooping(cJson.value("loop", false));
+							as->SetPlayOnStart(cJson.value("playOnStart", true));
 						} else if (type == "RigidBody") {
 							RigidBody* rb = obj->AddComponent<RigidBody>();
 							rb->SetType(static_cast<RigidBody::BodyType>(cJson.value("bodyType", static_cast<int>(RigidBody::BodyType::Dynamic))));
@@ -1295,6 +1351,7 @@ std::string SceneSerializer::SnapshotObject(GameObject* obj)
 			lj["sMax"] = layer.slopeMax;
 			lj["invert"] = layer.invert;
 			lj["dispScale"] = layer.displacementScale;
+			lj["breakRep"] = layer.breakRepetition;
 			lj["tex"] = layer.texturePath;
 			lj["norm"] = layer.normalMapPath;
 			lj["disp"] = layer.displacementMapPath;
@@ -1316,6 +1373,18 @@ std::string SceneSerializer::SnapshotObject(GameObject* obj)
 	if (auto* script = obj->GetComponent<LuaScriptComponent>()) {
 		j["components"]["LuaScript"] = {
 			{ "filepath", script->GetFilepath() }
+		};
+	}
+	if (auto* audio = obj->GetComponent<AudioSource>()) {
+		j["components"]["AudioSource"] = {
+			{ "clipPath", audio->GetClipPath() },
+			{ "volume", audio->GetVolume() },
+			{ "pitch", audio->GetPitch() },
+			{ "minDistance", audio->GetMinDistance() },
+			{ "maxDistance", audio->GetMaxDistance() },
+			{ "spatial", audio->IsSpatial() },
+			{ "loop", audio->IsLooping() },
+			{ "playOnStart", audio->GetPlayOnStart() }
 		};
 	}
 
@@ -1438,6 +1507,7 @@ void SceneSerializer::RestoreObject(GameObject* obj, const std::string& jsonStr,
 			if (lj.contains("sMax")) layers[i].slopeMax = lj["sMax"].get<float>();
 			if (lj.contains("invert")) layers[i].invert = lj["invert"].get<bool>();
 			if (lj.contains("dispScale")) layers[i].displacementScale = lj["dispScale"].get<float>();
+			if (lj.contains("breakRep")) layers[i].breakRepetition = lj["breakRep"].get<bool>();
 			
 			if (lj.contains("tex")) {
 				std::string tPath = lj["tex"].get<std::string>();
@@ -1497,6 +1567,19 @@ void SceneSerializer::RestoreObject(GameObject* obj, const std::string& jsonStr,
 			} else {
 				script->SetFilepath(fp);
 			}
+		}
+		if (comps.contains("AudioSource") && comps["AudioSource"].is_object()) {
+			const auto& aj = comps["AudioSource"];
+			auto* audio = obj->GetComponent<AudioSource>();
+			if (!audio) audio = obj->AddComponent<AudioSource>(aj.value("clipPath", ""));
+			else audio->SetClipPath(aj.value("clipPath", ""));
+			audio->SetVolume(aj.value("volume", 1.0f));
+			audio->SetPitch(aj.value("pitch", 1.0f));
+			audio->SetMinDistance(aj.value("minDistance", 1.0f));
+			audio->SetMaxDistance(aj.value("maxDistance", 50.0f));
+			audio->SetSpatial(aj.value("spatial", true));
+			audio->SetLooping(aj.value("loop", false));
+			audio->SetPlayOnStart(aj.value("playOnStart", true));
 		}
 	}
 }

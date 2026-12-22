@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <vector>
+#include "Core/GpuDispatch.h"
 
 // Anisotropic filtering keeps tiled ground/wall textures (and their normal maps)
 // sharp at grazing angles instead of smearing into blur. Applies to the bound texture.
@@ -158,6 +159,7 @@ bool Texture::LoadFromMemory(const unsigned char* compressedData, int dataSize)
 
 bool Texture::LoadTextureGPU()
 {
+	if (!GpuDispatch::OnMainThread()) { bool ok = false; GpuDispatch::Run([&] { ok = LoadTextureGPU(); }); return ok; }
 	if (!rawData) return false;
 	bool result = LoadTextureFromData(rawData, width, height, bitDepth);
 	
@@ -176,6 +178,7 @@ bool Texture::LoadTexture()
 
 bool Texture::LoadTextureFromData(unsigned char* texData, int w, int h, int bitD)
 {
+	if (!GpuDispatch::OnMainThread()) { bool ok = false; GpuDispatch::Run([&] { ok = LoadTextureFromData(texData, w, h, bitD); }); return ok; }
 	if (!texData || w <= 0 || h <= 0) {
 		return false;
 	}
@@ -231,6 +234,7 @@ bool Texture::LoadTextureA()
 
 void Texture::ClearTexture()
 {
+	if (!GpuDispatch::OnMainThread()) { GpuDispatch::Run([this] { ClearTexture(); }); return; }
 	if (textureID != 0) {
 		glDeleteTextures(1, &textureID);
 		textureID = 0;
@@ -239,6 +243,7 @@ void Texture::ClearTexture()
 
 bool Texture::LoadTextureGrayscale()
 {
+	if (!GpuDispatch::OnMainThread()) { bool ok = false; GpuDispatch::Run([&] { ok = LoadTextureGrayscale(); }); return ok; }
 	// Load as single channel for displacement/height maps (4x less memory than RGBA)
 	unsigned char* texData = stbi_load(fileLocation, &width, &height, &bitDepth, 1);
 

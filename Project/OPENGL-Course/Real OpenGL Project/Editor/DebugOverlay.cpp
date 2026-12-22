@@ -37,6 +37,7 @@ DebugOverlay::DebugOverlay()
 
 DebugOverlay::~DebugOverlay()
 {
+	if (instance == this) instance = nullptr;
 	if (gpuTimerQuery[0]) glDeleteQueries(2, gpuTimerQuery);
 	for (auto& [name, timer] : passTimers) timer.Cleanup();
 

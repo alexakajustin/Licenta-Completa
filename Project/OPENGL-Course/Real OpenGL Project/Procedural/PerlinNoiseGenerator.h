@@ -36,6 +36,13 @@ public:
 
 	void SetOffset(float x, float z) { offsetX = x; offsetZ = z; }
 
+	/**
+	 * @brief Height the displacement path of Generate adds at a normalized mesh position
+	 * (nx, nz in 0..1 across the input mesh). Continuous across offsets: a mesh generated with
+	 * offset +1 continues this one seamlessly (terrain chunks). Read-only: safe from many threads.
+	 */
+	float HeightAt(float nx, float nz) { return FractalNoise((nx + offsetX + 0.1234f) * frequency, (nz + offsetZ + 0.1234f) * frequency) * amplitude; }
+
 	// Getters for serialization
 	float GetFrequency() const { return frequency; }
 	float GetAmplitude() const { return amplitude; }

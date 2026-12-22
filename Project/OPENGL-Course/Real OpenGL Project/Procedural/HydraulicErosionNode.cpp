@@ -18,7 +18,7 @@ HydraulicErosionNode::HydraulicErosionNode(NodeGraph& graph) : GraphNode(graph),
 	AddFloat("depositSpeed", "Deposition", &depositSpeed, 0.01f, 0.0f, 1.0f);
 	AddFloat("sedimentCapacity", "Capacity", &sedimentCapacity, 0.1f, 0.1f, 32.0f, "%.2f").Tip("Sediment a droplet carries per unit of slope, speed and water");
 	AddInt("brushRadius", "Brush radius", &brushRadius, 0.1f, 1, 8).Tip("Wider: smoother gullies");
-	AddFloat("inertia", "Inertia", &inertia, 0.01f, 0.0f, 0.95f);
+	AddFloat("inertia", "Inertia", &inertia, 0.01f, 0.0f, 0.95f).Tip("How far droplets keep their direction. Low (under ~0.1): each runs straight down the steepest line and steep slopes get fans of parallel grooves; ~0.3: they gather into branching valleys");
 	AddFloat("evaporation", "Evaporation", &evaporation, 0.001f, 0.0f, 0.2f, "%.3f");
 	AddFloat("talusAngle", "Talus angle", &talusAngle, 0.5f, 15.0f, 70.0f, "%.1f deg").Tip("Thermal erosion: the steepest stable slope; steeper material slides down");
 	AddInt("thermalIterations", "Thermal iterations", &thermalIterations, 0.5f, 0, 200);

@@ -45,6 +45,8 @@ struct GraphicsSettings {
 	float exposureStrength = 0.4f;  // How much of the difference it adapts (0-1)
 	float exposureRange = 1.5f;     // Max adaptation (EV, both ways)
 	float exposureAdaptSpeed = 1.5f; // 1 / seconds (into the light twice as fast)
+	float bloomIntensity = 0.08f;   // Share of the light a lens scatters around bright things (0: none)
+	float bloomSpread = 0.72f;      // How far: how much of it goes to the wide glow (0-0.95)
 	float renderDistance = 2000.0f; // Object cut-off (big objects are drawn up to 10x further)
 	float detailDistance = 150.0f;  // Grass / detail foliage thins out to a quarter by this distance
 	float detailDensity = 1.0f;     // Fraction of the detail foliage drawn at all
@@ -61,12 +63,15 @@ struct GraphicsSettings {
 	float windGrassBend = 1.0f;     //                       grass
 
 	// Water (water.frag, river.frag)
+	float waterReflectionScale = 0.5f; // Planar reflection's resolution, as a share of the viewport's
+	float waterCaustics = 1.0f;     // Sunlight focused by the ripples on the bed of shallow water (0 = none)
 	float waterDetail = 1.5f;       // How far the fine ripples / foam bubbles reach (1 = until they would shimmer)
 
 	// Shadows (cascaded shadow maps)
 	float shadowDistance = 150.0f;
 	int shadowCascades = 4;           // 1-4: more cascades = sharper shadows near the camera
 	int shadowResolution = 2048;      // Per cascade
+	bool shadowSpreadUpdates = true;  // The further cascades are redrawn every 2nd / 4th frame
 	float shadowCascadeSplit = 0.75f; // 0 = even splits, 1 = logarithmic (sharper near the camera)
 	int shadowLodBias = 1;            // Each further cascade may use one cheaper LOD (0 = the camera's LOD)
 	float detailShadowDistance = 25.0f; // Grass casts shadows only this close
@@ -99,6 +104,7 @@ struct GraphicsSettings {
 	float cloudsLayer = 0.0f;          // 0: cumulus (towers, blue gaps), 1: stratocumulus (a broad low layer, sheets and rolls)
 	float cloudsSpeed = 0.05f;
 	float cloudsSharpness = 0.3f;
+	float cloudsHigh = 0.35f;          // High ice clouds (cirrus): thin combed veils far above the others
 	bool cloudShadowsEnabled = true;   // The clouds shade the ground (Rendering/CloudShadows.h)
 	float cloudShadowStrength = 0.9f;  // How much sun a thick cloud takes away
 
@@ -107,6 +113,9 @@ struct GraphicsSettings {
 	float atmosphereVisibility = 80.0f;  // Kilometres one can see through the haze (Mie): lower = hazier, a bigger glow round the sun
 	float aerialPerspectiveScale = 12.0f; // The scene's distances count this many times in the haze (a small map, a vast view)
 	float skyIntensity = 3.0f;           // The sun's illuminance on the sky and the haze
+	float sunSize = 4.0f;                // The sun's disc, times its real size (half a degree; bigger still at the horizon)
+	float sunGlow = 1.5f;                // The glow of the air close around it
+	float sunRays = 1.5f;                // The fine rays an eye sees around it (hidden with it by trees and clouds)
 	float timeOfDayExposure = 0.8f;      // How much of the light lost at a low sun the exposure gives back (0: none, 1: all)
 
 	// Day/Night transition colors (the gradient sky; at night a floor under the physical one)

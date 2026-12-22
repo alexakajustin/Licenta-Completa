@@ -20,6 +20,7 @@
 class SceneManager;
 class Camera;
 class Window;
+class CloudVolume;
 struct GraphicsSettings;
 
 /**
@@ -110,7 +111,7 @@ public:
 	 * @param spotLightCount Active spot light count.
 	 * @param fbw Viewport width.
 	 * @param fbh Viewport height.
-	 * @param waterHeight Clipping boundary y coordinate.
+	 * @param waterPlane The water's plane (n.xyz, d: n.p + d = 0, n pointing up): mirror and clip boundary.
 	 * @param gs Global configuration settings.
 	 */
 	void ReflectionPass(const glm::mat4& projection, const glm::mat4& view,
@@ -118,7 +119,25 @@ public:
 						DirectionalLight& mainLight,
 						PointLight* pointLights, unsigned int pointLightCount,
 						SpotLight* spotLights, unsigned int spotLightCount,
-						int fbw, int fbh, float waterHeight, const GraphicsSettings* gs = nullptr);
+						int fbw, int fbh, const glm::vec4& waterPlane, const GraphicsSettings* gs = nullptr);
+
+	/// The plane through height 'height' above 'anchor' (x, z) rising by 'slope' (dy/dx, dy/dz):
+	/// a river's surface runs downhill, a lake's is level (slope 0)
+	static glm::vec4 WaterPlane(float height, const glm::vec2& slope, const glm::vec2& anchor)
+	{
+		glm::vec3 n = glm::normalize(glm::vec3(-slope.x, 1.0f, -slope.y));
+		return glm::vec4(n, -glm::dot(n, glm::vec3(anchor.x, height, anchor.y)));
+	}
+	/// Mirror across a plane (n.xyz unit, d): p' = p - 2 (n.p + d) n
+	static glm::mat4 MirrorMatrix(const glm::vec4& plane)
+	{
+		glm::vec3 n(plane);
+		glm::mat4 m(1.0f);
+		for (int c = 0; c < 3; c++)
+			for (int r = 0; r < 3; r++) m[c][r] -= 2.0f * n[r] * n[c];
+		m[3] = glm::vec4(-2.0f * plane.w * n, 1.0f);
+		return m;
+	}
 
 	/**
 	 * @brief Gets reference to main shader object.
@@ -161,7 +180,7 @@ public:
 	void UpdateAtmosphere(const GraphicsSettings* gs, DirectionalLight& mainLight, const glm::vec3& cameraPos);
 	GLuint GetCullShaderID() const { return instancedCullShader.GetShaderID(); }
 	// Cloud noise volumes of the main sky (Application), so the sky cubemap has the same clouds
-	void SetCloudNoise(GLuint shape, GLuint detail) { cloudShapeNoise = shape; cloudDetailNoise = detail; }
+	void SetClouds(const CloudVolume* volume) { clouds = volume; }
 
 	/**
 	 * @brief Renders the scene into a cubemap from the given world position.
@@ -184,6 +203,10 @@ public:
 
 	/// Returns true if currently rendering a dynamic cubemap face to prevent recursive feedback bindings.
 	bool IsRenderingCubemap() const { return isRenderingCubemap; }
+
+	// Environment around the camera (sky + scene, alpha = scene coverage): what water reflects
+	// where screen-space reflection has nothing (rays leaving the screen, far water). 0: none yet.
+	GLuint GetCameraProbeID() const { return cameraProbe.facesCaptured == 6 ? cameraProbe.cubemap : 0; }
 
 
 private:
@@ -219,6 +242,24 @@ private:
 	void CaptureProbeFace(class GameObject* obj, const glm::vec3& capturePos, int face, SceneManager& scene,
 		DirectionalLight& mainLight, PointLight* pointLights, unsigned int pointLightCount,
 		SpotLight* spotLights, unsigned int spotLightCount, const GraphicsSettings* gs);
+	// One face of a cubemap: the sky, then the scene (without 'exclude'). skyAlphaZero: the sky
+	// leaves alpha at 0 and the scene writes 1 (the shader can tell them apart)
+	void RenderCubemapFace(GLuint cubemap, GLuint fbo, const glm::vec3& capturePos, int face, SceneManager& scene,
+		class GameObject* exclude, DirectionalLight& mainLight, PointLight* pointLights, unsigned int pointLightCount,
+		SpotLight* spotLights, unsigned int spotLightCount, const GraphicsSettings* gs, bool skyAlphaZero);
+
+	// The camera probe: re-placed when the camera moved away or after a while (sun, clouds),
+	// a face per frame
+	struct CameraProbe {
+		GLuint cubemap = 0, fbo = 0, depth = 0;
+		glm::vec3 position = glm::vec3(1e30f);
+		int facesCaptured = 0;
+		int dirtyFaces = 0;
+		double roundStarted = -1e9;
+	} cameraProbe;
+	void UpdateCameraProbe(const glm::vec3& cameraPos, SceneManager& scene, DirectionalLight& mainLight,
+		PointLight* pointLights, unsigned int pointLightCount, SpotLight* spotLights, unsigned int spotLightCount,
+		const GraphicsSettings* gs);
 
 	GLuint proceduralSkyTextureId = 0;
 	GLuint skyboxFBO = 0;
@@ -237,18 +278,18 @@ private:
 	void UpdateProceduralSkybox(DirectionalLight& mainLight, const GraphicsSettings* gs, float time);
 	struct SkyCubemapState {
 		int skyboxType, cloudsEnabled;
-		float cloudsDensity, cloudsSpeed, cloudsSharpness, cloudsLayer;
+		float cloudsDensity, cloudsSpeed, cloudsSharpness, cloudsLayer, cloudsHigh;
 		glm::vec3 sunDir, sunColour;
 		glm::vec3 colours[6];
 		float universe[4];
 		glm::vec3 nebula[2];
-		GLuint cloudNoise[2];
+		int cloudsReady;
 		float atmosphere[4];
 	};
 	SkyCubemapState lastSkyState = {};
 	bool skyCubemapValid = false;
 	int skyCubemapFace = 0;
-	GLuint cloudShapeNoise = 0, cloudDetailNoise = 0;
+	const CloudVolume* clouds = nullptr;
 	Atmosphere atmosphere;
 	float atmosphereExposure = 0.0f;
 	glm::vec3 skyCameraPos = glm::vec3(0.0f);

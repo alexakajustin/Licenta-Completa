@@ -1,3 +1,4 @@
+#include "Core/GpuDispatch.h"
 #include "Core/AssetManager.h"
 #include "Rendering/Model.h"
 #include <filesystem>
@@ -96,6 +97,8 @@ int AssetManager::GetActiveTasksCount()
 
 void AssetManager::Update()
 {
+    // Loader threads hand GL work (embedded textures) to the main thread: serve it first
+    GpuDispatch::Drain();
     std::lock_guard<std::mutex> lock(cacheMutex);
 
     for (auto it = activeTasks.begin(); it != activeTasks.end(); )
@@ -121,8 +124,9 @@ void AssetManager::WaitForAll()
 
     for (auto& task : activeTasks)
     {
+        // The loader may hand GL work (embedded textures) to this thread: serve it while waiting
         if (task.future.valid())
-            task.future.wait();
+            while (task.future.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) GpuDispatch::Drain();
 
         task.model->LoadModelGPU();
         printf("[AssetManager] Finished loading model (Sync Load): %s\n", task.path.c_str());
@@ -134,11 +138,11 @@ void AssetManager::Clear()
 {
     std::lock_guard<std::mutex> lock(cacheMutex);
     
-    // Wait for all tasks to finish before deleting
+    // Wait for all tasks to finish before deleting (serving the GL work they wait for)
     for (auto& task : activeTasks)
     {
         if (task.future.valid())
-            task.future.wait();
+            while (task.future.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) GpuDispatch::Drain();
     }
     activeTasks.clear();
 

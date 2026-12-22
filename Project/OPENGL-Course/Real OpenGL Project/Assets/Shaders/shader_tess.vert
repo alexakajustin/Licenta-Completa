@@ -23,6 +23,7 @@ out float vIsSelected; // Written by the instanced patcher; the TES forwards sel
 
 uniform mat4 model;
 uniform vec4 clipPlane;
+#include "reflection_clip.glsl"
 
 struct Material {
 	float specularIntensity;
@@ -40,7 +41,7 @@ void main()
 	vec4 worldPosition = model * vec4(pos, 1.0);
 
 	// Clip plane for reflection pass
-	gl_ClipDistance[0] = dot(worldPosition, clipPlane);
+	gl_ClipDistance[0] = ReflectionClipDistance(worldPosition.xyz, clipPlane);
 
 	// World-space fragment position
 	FragPos_VS = worldPosition.xyz;

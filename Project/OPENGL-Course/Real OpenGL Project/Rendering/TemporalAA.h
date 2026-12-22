@@ -31,14 +31,16 @@ public:
 
 	// Start of a frame, before the scene pass: returns the projection the scene draws with
 	// (jittered when enabled), publishes FrameBlock (jitter, dither offset, this and last
-	// frame's camera) and prepares the motion vector attachment of viewportFBO.
+	// frame's camera) and prepares the motion vector attachment of viewportFBO (0: a view without
+	// one, the water's mirror: the motion vectors of the main view are left alone).
 	glm::mat4 BeginFrame(const glm::mat4& projection, const glm::mat4& view, int width, int height,
 		bool enabled, GLuint viewportFBO);
 
 	// After everything drawn into the viewport: resolves the frame into the history and returns
-	// that texture (HDR, anti-aliased). 0 when it could not run.
+	// that texture (HDR, anti-aliased). 0 when it could not run. accumulateAlpha: the alpha holds
+	// data that belongs to the colour and is averaged with it (otherwise the result's is 1).
 	GLuint Resolve(GLuint viewportTexture, GLuint depthTexture, int width, int height,
-		const std::function<void()>& renderQuad);
+		const std::function<void()>& renderQuad, bool accumulateAlpha = false);
 
 	// Camera cut, scene load, resize: the next frame starts a new history
 	void Invalidate() { historyValid = false; }
@@ -63,6 +65,7 @@ private:
 	int historyIndex = 0;
 	bool historyValid = false;
 	bool frameEnabled = false;
+	bool usesVelocity = false;     // This view has a motion vector attachment
 	glm::mat4 viewProj = glm::mat4(1.0f), prevViewProj = glm::mat4(1.0f);
 	bool hasPrevViewProj = false;
 	glm::mat4 historyViewProj = glm::mat4(1.0f); // Camera of the frame in the history

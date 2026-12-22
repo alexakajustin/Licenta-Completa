@@ -27,6 +27,7 @@ struct DirectionalLight {
 };
 
 uniform DirectionalLight directionalLight;
+#include "foliage_shade.glsl"    // Every tree its own shade, leaves that turn in autumn
 #include "gi.glsl"               // Ambient light from the global illumination probes
 uniform sampler2DArray directionalShadowMap;
 uniform sampler2DArray directionalShadowColorMap;
@@ -38,6 +39,8 @@ uniform float shadowCascadeDepthRange[4];
 uniform mat4 viewMatrix;
 uniform vec3 eyePosition;
 
+uniform vec3 impostorBoundsMin; ///< The tree's box in mesh space
+uniform vec3 impostorBoundsMax;
 uniform float foliageRadius; ///< Bounding radius of the leaves mesh: crown occlusion scale
 uniform bool debugLODColoring;
 uniform vec3 lodDebugColor;
@@ -123,6 +126,27 @@ float DirectionalShadow(vec3 fragPos, vec3 normal)
     return shadow;
 }
 
+/// Metres of leaves between the point and the sun (shader.frag)
+float SunOccluderThickness(vec3 fragPos)
+{
+    if (shadowCascadeCount <= 0) return 0.0;
+    float depth = abs((viewMatrix * vec4(fragPos, 1.0)).z);
+    int layer = shadowCascadeCount - 1;
+    for (int i = 0; i < shadowCascadeCount; i++) {
+        if (depth < cascadeSplits[i]) { layer = i; break; }
+    }
+    vec4 lightSpace = directionalLightTransform[layer] * vec4(fragPos, 1.0);
+    vec3 p = lightSpace.xyz / lightSpace.w * 0.5 + 0.5;
+    if (p.z > 1.0 || any(lessThan(p.xy, vec2(0.0))) || any(greaterThan(p.xy, vec2(1.0)))) return 0.0;
+    vec2 texel = 1.0 / vec2(textureSize(directionalShadowMap, 0).xy);
+    float thickness = 0.0;
+    for (int k = 0; k < 4; k++) {
+        vec2 o = (vec2(float(k & 1), float(k >> 1)) - 0.5) * texel * 1.5;
+        thickness += max(p.z - texture(directionalShadowMap, vec3(p.xy + o, float(layer))).r, 0.0) * shadowCascadeDepthRange[layer];
+    }
+    return thickness * 0.25;
+}
+
 void main()
 {
     if (DitherDiscard(vFadeFactor)) discard;
@@ -137,37 +161,32 @@ void main()
     vec3 V = normalize(eyePosition - fragPos);
     vec3 baseColor = t.albedo;
 
-    // Crown self-occlusion and canopy variation of shader.frag, from the reconstructed mesh-space position
+    // The shades and the crown light of the meshes (foliage_shade.glsl), at the leaf's place in the
+    // tree, so a tree keeps its colours as its impostor takes over
+    mat3 basis = InstanceRotation * InstanceScale;
     vec3 localPos = transpose(InstanceRotation) * (fragPos - InstancePos) / InstanceScale;
-    float occlusion = 1.0;
-    if (foliageRadius > 0.0) {
-        float radial = length(localPos.xz) / (foliageRadius * 0.45);
-        float height = localPos.y / (foliageRadius * 1.6);
-        float exposure = max(smoothstep(0.1, 0.75, radial), smoothstep(0.7, 0.95, height));
-        occlusion = mix(0.35, 1.0, exposure) * mix(0.7, 1.0, smoothstep(0.0, 0.6, height));
-    }
-    vec3 q = fragPos * 0.35;
-    occlusion *= 0.85 + 0.15 * sin(q.x + 1.7 * sin(q.z)) * sin(q.z * 1.3 + q.y * 0.7);
+    vec3 crownCentre = (impostorBoundsMin + impostorBoundsMax) * 0.5, crownExtent = (impostorBoundsMax - impostorBoundsMin) * 0.5;
+    vec3 key = InstanceKey(basis);
+    bool leaves = t.foliage > 0.5;
+    baseColor = leaves ? ShadeLeaves(baseColor, key, fragPos, CrownOuter(localPos, crownCentre, crownExtent)) : ShadeSolid(baseColor, key);
 
-    // Foliage lighting of shader.frag: wrapped diffuse, sky fill, light through the leaves near the sun
-    float shadowFactor = DirectionalShadow(fragPos, N);
-    shadowFactor = 1.0 - (1.0 - shadowFactor) * CloudShadow(fragPos); // cloud_shadow.glsl (ImpostorSystem::Init)
+    float cloud = CloudShadow(fragPos); // cloud_shadow.glsl (ImpostorSystem::Init)
+    float shadowFactor = 1.0 - (1.0 - DirectionalShadow(fragPos, N)) * cloud;
     // One probe picked at random while TAA averages the frames (distant crowns overdraw a lot)
     vec3 flatAmbient = directionalLight.base.colour * directionalLight.base.ambientIntensity;
     vec3 ambientColour = frameJitter.w > 0.5
         ? GIAmbientTemporal(fragPos, N, V, flatAmbient, GINoise(gl_FragCoord.xy, frameJitter.z), true)
         : GIAmbient(fragPos, N, V, flatAmbient);
-    float wrapped = max((dot(N, L) + 0.5) / 1.5, 0.0);
-    float backLit = pow(max(dot(V, -L), 0.0), 10.0);
-    float transmission = (0.06 * max(-dot(N, L), 0.0) + 0.5 * backLit) * occlusion;
-    vec3 transmitColor = baseColor * vec3(0.8, 1.6, 0.6);
-    vec3 lightIn = directionalLight.base.colour * directionalLight.base.diffuseIntensity * (1.0 - shadowFactor * 0.8);
-    vec3 skyAmbient = ambientColour * vec3(0.85, 1.0, 1.15);
-    vec3 foliageColor = baseColor * (skyAmbient * mix(0.6, 1.0, occlusion) + lightIn * wrapped * occlusion)
-                      + transmitColor * lightIn * transmission;
+    vec3 sun = directionalLight.base.colour * directionalLight.base.diffuseIntensity;
+    vec3 foliageColor = vec3(0.0);
+    if (t.foliage > 0.0) {
+        Crown crown = Crown(N, 0.0, 1.0);
+        if (foliageRadius > 0.0) crown = CrownAt(localPos, crownCentre, crownExtent, basis, N, fragPos);
+        foliageColor = CrownLight(baseColor, crown, ambientColour, sun, L, V, shadowFactor, SunOccluderThickness(fragPos), cloud, fragPos);
+    }
 
     // Bark: the plain lighting of shader.frag (no crown occlusion, no translucency)
-    vec3 sunLight = directionalLight.base.colour * directionalLight.base.diffuseIntensity * max(dot(N, L), 0.0);
+    vec3 sunLight = sun * max(dot(N, L), 0.0);
     vec3 barkColor = baseColor * (ambientColour + (1.0 - shadowFactor) * sunLight);
     vec3 finalColor = mix(barkColor, foliageColor, t.foliage);
 

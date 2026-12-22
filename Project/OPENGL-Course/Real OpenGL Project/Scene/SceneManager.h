@@ -7,6 +7,8 @@
 #include <glm/glm.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include <map>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "imgui.h"
 #include "Scene/GameObject.h"
@@ -74,6 +76,8 @@ public:
 	// ========== GPU-Driven Instanced Groups ==========
 	void AddInstancedGroup(InstancedGroup* group);
 	void RemoveInstancedGroup(const std::string& name);
+	// Out of the scene, not deleted (handed back with AddInstancedGroup); nullptr if none
+	InstancedGroup* TakeInstancedGroup(const std::string& name);
 	void ClearInstancedGroups();
 	std::vector<InstancedGroup*>& GetInstancedGroups() { return instancedGroups; }
 	// Once per frame before the shadow passes: tree impostors (bakes the missing ones, Impostor.h)
@@ -132,6 +136,19 @@ public:
 		globalSpotLightCount = sCount;
 	}
 	void SetDefaultResources(Texture* tex, Material* mat) { defaultTexture = tex; defaultMaterial = mat; }
+	Texture* GetDefaultTexture() const { return defaultTexture; }
+	Material* GetDefaultMaterial() const { return defaultMaterial; }
+
+	// Hand objects / instanced groups over to someone else (another scene): the lists are emptied,
+	// nothing is deleted
+	std::vector<GameObject*> DetachObjects() { std::vector<GameObject*> out; out.swap(objects); selectedObjectIndices.clear(); return out; }
+	std::vector<InstancedGroup*> DetachInstancedGroups() { std::vector<InstancedGroup*> out; out.swap(instancedGroups); return out; }
+	// Objects shown to this scene without belonging to it (an endless-world chunk's sandbox reads
+	// the real scene's models): found by name, never modified or deleted through this scene. A graph
+	// that writes one (NodeContext::Object) gets its own instead: ReleaseBorrowed takes it out.
+	void AddBorrowedObject(GameObject* obj) { if (!obj) return; AddObject(obj); borrowedObjects.insert(obj); }
+	bool IsBorrowed(GameObject* obj) const { return borrowedObjects.count(obj) > 0; }
+	void ReleaseBorrowed(GameObject* obj);
 	void SetMainShader(Shader* s) { mainShader = s; }
 	Shader* GetMainShader() const { return mainShader; }
 	NodeGraph& GetNodeGraph() { return *graphTabs[activeTabIndex].graph; }
@@ -177,11 +194,31 @@ public:
 
 	// Occlusion Culling Access
 	GLuint GetHiZTexture() const { return hizTexture; }
-	// Depth of this frame's planar water reflection (0 = none): the lake adds the fog between
-	// the water and what it mirrors
-	void SetReflectionDepthTexture(GLuint texture) { reflectionDepthTexture = texture; }
-	// Height the planar water reflection is rendered for (rivers use it where they reach that height)
-	void SetReflectionPlaneHeight(float height) { reflectionPlaneHeight = height; }
+	// The planar mirror of this frame (PlanarReflection): its depth (0: none), the plane and the camera
+	// it was rendered with
+	void SetPlanarReflection(GLuint depthTexture, const glm::vec4& plane, const glm::mat4& viewProj)
+	{ reflectionDepthTexture = depthTexture; reflectionPlane = plane; reflectionViewProj = viewProj; }
+	// The water surface (lake or river) horizontally nearest to 'position': its height there and its
+	// slope (dy/dx, dy/dz: a river runs downhill, a lake is level). The planar reflection is rendered
+	// for it. False when the scene has no water.
+	bool FindReflectionWaterSurface(const glm::vec3& position, float& height, glm::vec2& slope);
+	// Whether any of the water's surface may be inside a view, and for how many frames in a row not one
+	// of its pixels passed the depth test (occlusion queries, read when ready)
+	bool IsWaterInFrustum(const Frustum& frustum);
+	int GetWaterHiddenFrames() const { return waterHiddenFrames; }
+	// Lakes (water.vert) and rivers (river.vert), by the material's shader
+	static bool IsWaterObject(const GameObject* obj);
+	// Top-down map of the water surfaces' heights (rebuilt when the water changes). While the
+	// planar reflection renders, it clips what lies under the water (a river's bed, which a
+	// mirror plane can't tell from the banks: a river runs downhill, the plane is flat) instead of
+	// everything under the mirror plane
+	void UpdateWaterClipMap();
+	void SetWaterClipActive(bool active) { waterClipActive = active; }
+	void BindWaterClipMap() const { glActiveTexture(GL_TEXTURE0 + WATER_CLIP_UNIT); glBindTexture(GL_TEXTURE_2D, waterClipMap); glActiveTexture(GL_TEXTURE0); }
+	// The map's uniforms (waterReflectionClip*) for a program drawing in the reflection pass
+	// (reflectionPass false: off)
+	void SetWaterClipUniforms(GLuint program, bool reflectionPass) const;
+	static constexpr int WATER_CLIP_UNIT = 47;
 	GLuint GetHiZDebugTexture() const { return hizDebugTexture; }
 	int GetHiZWidth() const { return hizWidth; }
 	int GetHiZHeight() const { return hizHeight; }
@@ -212,7 +249,31 @@ private:
 	GLuint hizTexture = 0;
 	GLuint waterDepthCopy = 0;   // Opaque depth copy sampled by water while it writes depth
 	GLuint reflectionDepthTexture = 0;
-	float reflectionPlaneHeight = -1.0e9f;
+	glm::vec4 reflectionPlane = glm::vec4(0.0f, 1.0f, 0.0f, 1.0e9f);	// None: far below everything
+	GLuint waterClipMap = 0;
+	glm::mat4 reflectionViewProj = glm::mat4(1.0f);
+	glm::vec4 waterClipBounds = glm::vec4(0.0f);	// min x, min z, 1 / size x, 1 / size z
+	size_t waterClipSignature = 0;
+	bool waterClipActive = false;
+	// The water's surfaces in the world, kept between frames: boxes of a few dozen metres (visibility)
+	// and their vertices in cells (the height and slope around a point)
+	struct WaterSurface {
+		struct Cell { glm::vec2 lo, hi; std::vector<glm::vec3> points; };
+		size_t signature = 0;
+		bool seen = false;
+		float flatHeight = 0.0f;                           // No CPU mesh: its bounds' top
+		std::vector<std::pair<glm::vec3, glm::vec3>> boxes;
+		std::vector<Cell> cells;
+	};
+	std::unordered_map<const GameObject*, WaterSurface> waterSurfaces;
+	size_t waterSignature = 0;                              // All of them: what the clip map was built from
+	void RefreshWaterSurfaces();
+	// Occlusion queries around the water's draw calls, a ring of them: results are frames old
+	GLuint waterQueries[4] = {};
+	bool waterQueryPending[4] = {};
+	int waterQueryNext = 0;
+	int waterHiddenFrames = 0;
+	std::unordered_set<GameObject*> borrowedObjects;   // AddBorrowedObject
 	int waterDepthCopyW = 0, waterDepthCopyH = 0;
 	WaterFoamMap waterFoam;       // Foam around objects standing in the water + river wakes
 	ImpostorSystem impostors;     // Distant trees as cards baked from their full LOD0
@@ -224,24 +285,29 @@ private:
 	Shader* hizCopyShader = nullptr;
 	Shader* hizDebugShader = nullptr;
 
-	// CPU-Side Hi-Z Occlusion Culling (legacy PBO readback — kept for compatibility)
-	GLuint hizPBO[2] = { 0, 0 };
-	int currentPBO = 0;
-	std::vector<float> cpuHiZMap;
-	int cpuHiZWidth = 0;
-	int cpuHiZHeight = 0;
-	glm::mat4 prevViewProj = glm::mat4(1.0f);
+	glm::mat4 prevViewProj = glm::mat4(1.0f);              // The camera the Hi-Z pyramid was drawn with
+	glm::vec3 prevCameraPos = glm::vec3(0.0f), prevCameraDir = glm::vec3(0.0f, 0.0f, -1.0f);
 
 	// GPU-Driven Object Occlusion Culling (NVIDIA-style compute shader)
 	Shader* objectCullShader = nullptr;
 	GLuint objectBoundsSSBO = 0;           // Per-object AABB data uploaded each frame
-	GLuint objectVisibilitySSBO[2] = {0,0}; // Double-buffered: [writeFrame], [readFrame]
-	int objectCullWriteIdx = 0;            // Which SSBO to write to this frame
-	std::vector<uint32_t> cpuObjectVisibility; // CPU readback from previous frame
-	int lastObjectCullCount = 0;           // Number of objects tested last dispatch
-	bool objectCullReady = false;          // True after first frame (readback available)
-	void DispatchObjectCull(const glm::mat4& viewProj, const glm::mat4& projection, const glm::vec3& cameraPos,
-		int screenWidth, int screenHeight, const std::vector<GameObject*>& cullList);
+	// Results come back through a ring of persistently mapped buffers, each guarded by a fence: a
+	// frame takes the newest one the GPU has finished (two or three frames old) and never waits
+	struct ObjectCullSlot {
+		GLuint buffer = 0;
+		const uint32_t* results = nullptr;
+		GLsync fence = nullptr;
+		size_t capacity = 0;
+		std::vector<GameObject*> tested;
+		glm::vec3 cameraPos = glm::vec3(0.0f), cameraDir = glm::vec3(0.0f);
+		uint64_t frame = 0;
+	};
+	ObjectCullSlot objectCullSlots[4];
+	uint64_t objectCullFrame = 0;
+	static constexpr float OBJECT_CULL_MARGIN = 1.5f; // Metres
+	std::unordered_set<GameObject*> occludedObjects; // Hidden behind others for this frame's main view
+	void CollectObjectCull(const glm::vec3& cameraPos, const glm::vec3& cameraDir);
+	void DispatchObjectCull(const glm::mat4& projection, int screenWidth, int screenHeight, const std::vector<GameObject*>& cullList);
 
 	void GenerateHiZMap(int screenWidth, int screenHeight, GLuint sceneDepthTexture);
 

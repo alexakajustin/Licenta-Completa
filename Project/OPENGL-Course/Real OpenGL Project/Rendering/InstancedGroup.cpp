@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <execution>
 #include <numeric>
+#include "Core/GpuDispatch.h"
 
 // The Spawn Instances node that made a group (its id is in the group's name): instances erased in
 // the viewport are remembered there, so they stay erased when the graph runs again
@@ -126,7 +127,7 @@ void InstancedGroup::Setup(Mesh* mesh,
 {
 	if (mesh) mesh->AddRef(); // Retain the new mesh BEFORE releasing the old one to prevent use-after-free
 
-	Release(); // Clean up any previous buffers
+	Release(); // Clean up any previous buffers (on the main thread when called from a worker)
 	if (instances.empty()) {
 		if (mesh) mesh->Release();
 		return;
@@ -164,25 +165,27 @@ void InstancedGroup::Setup(Mesh* mesh,
 	lodCount = 1;
 	for (int lod = 1; lod < MAX_LOD_LEVELS; lod++) if (lodLevels[lod].mesh) lodCount = lod + 1;
 
-	// Decide whether to use chunking
+	// Decide whether to use chunking. The CPU side (binning) runs on the calling thread, the
+	// buffer uploads on the GL thread (a background world generation calls this from a worker).
 	const uint32_t CHUNK_THRESHOLD = 1000000; // 1M instances → enable chunking
-	if (totalCount >= CHUNK_THRESHOLD) {
-		useChunking = true;
-		SetupChunking(instances);
-	} else {
-		useChunking = false;
-		SetupFlat(instances);
-	}
-
-	AllocateLODBuffers();
-
-	// Visibility buffer for two-phase occlusion culling (persists from frame to frame)
-	if (visibilitySSBO) { glDeleteBuffers(1, &visibilitySSBO); visibilitySSBO = 0; }
-	glGenBuffers(1, &visibilitySSBO);
-	glBindBuffer(GL_SHADER_STORAGE_BUFFER, visibilitySSBO);
+	useChunking = totalCount >= CHUNK_THRESHOLD;
+	std::vector<std::vector<PackedInstance>> bins;
+	if (useChunking) BinChunks(instances, bins);
 	std::vector<uint32_t> zeros(totalCount, 0);
-	glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(uint32_t) * totalCount, zeros.data(), GL_DYNAMIC_DRAW);
-	glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+
+	GpuDispatch::Run([&] {
+		if (useChunking) UploadChunks(bins);
+		else SetupFlat(instances);
+
+		AllocateLODBuffers();
+
+		// Visibility buffer for two-phase occlusion culling (persists from frame to frame)
+		if (visibilitySSBO) { glDeleteBuffers(1, &visibilitySSBO); visibilitySSBO = 0; }
+		glGenBuffers(1, &visibilitySSBO);
+		glBindBuffer(GL_SHADER_STORAGE_BUFFER, visibilitySSBO);
+		glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(uint32_t) * totalCount, zeros.data(), GL_DYNAMIC_DRAW);
+		glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+	});
 
 	float totalVRAM_KB = (float)(sizeof(PackedInstance) * totalCount) / 1024.0f;
 	printf("[InstancedGroup] '%s': Uploaded %u instances (%.1f KB VRAM, %s)\n",
@@ -197,12 +200,15 @@ void InstancedGroup::UpdateGroupBounds()
 	groupBoundsMin = glm::vec3(FLT_MAX);
 	groupBoundsMax = glm::vec3(-FLT_MAX);
 	float reach = glm::length(cullCenter) + cullRadius;
+	double scales = 0.0;
 	for (const auto& inst : cpuInstances) {
+		scales += inst.positionAndScale.w;
 		glm::vec3 pos(inst.positionAndScale.x, inst.positionAndScale.y, inst.positionAndScale.z);
 		float r = reach * inst.positionAndScale.w;
 		groupBoundsMin = glm::min(groupBoundsMin, pos - glm::vec3(r));
 		groupBoundsMax = glm::max(groupBoundsMax, pos + glm::vec3(r));
 	}
+	averageScale = cpuInstances.empty() ? 1.0f : (float)(scales / cpuInstances.size());
 }
 
 // =====================================================================
@@ -224,6 +230,16 @@ void InstancedGroup::SetupFlat(const std::vector<PackedInstance>& instances)
 // =====================================================================
 void InstancedGroup::SetupChunking(const std::vector<PackedInstance>& instances)
 {
+	std::vector<std::vector<PackedInstance>> bins;
+	BinChunks(instances, bins);
+	GpuDispatch::Run([&] { UploadChunks(bins); });
+}
+
+// CPU half of the chunked setup: chunk AABBs (into 'chunks') and their instances (into 'bins')
+void InstancedGroup::BinChunks(const std::vector<PackedInstance>& instances, std::vector<std::vector<PackedInstance>>& binsOut)
+{
+	chunks.clear();
+	binsOut.clear();
 	// Determine world bounds
 	glm::vec3 worldMin(FLT_MAX), worldMax(-FLT_MAX);
 	for (const auto& inst : instances) {
@@ -266,38 +282,49 @@ void InstancedGroup::SetupChunking(const std::vector<PackedInstance>& instances)
 			chunk.boundsMax = glm::max(chunk.boundsMax, pos + glm::vec3(r));
 		}
 
-		// Upload to GPU
-		glGenBuffers(1, &chunk.ssbo);
-		glBindBuffer(GL_SHADER_STORAGE_BUFFER, chunk.ssbo);
-		glBufferData(GL_SHADER_STORAGE_BUFFER,
-			sizeof(PackedInstance) * chunk.instanceCount,
-			bin.data(),
-			GL_STATIC_DRAW);
-		glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
-
+		chunk.ssbo = 0;
 		chunks.push_back(chunk);
+		binsOut.push_back(std::move(bin));
 	}
-
-	instanceSSBO = 0; // Not used in chunked mode
-
 	printf("[InstancedGroup] Chunked into %d cells (%dx%d grid, %.0fm cell size)\n",
 		(int)chunks.size(), gridX, gridZ, chunkSize);
+}
+
+// GL half: one SSBO per chunk
+void InstancedGroup::UploadChunks(const std::vector<std::vector<PackedInstance>>& bins)
+{
+	for (size_t i = 0; i < chunks.size() && i < bins.size(); i++) {
+		Chunk& chunk = chunks[i];
+		glGenBuffers(1, &chunk.ssbo);
+		glBindBuffer(GL_SHADER_STORAGE_BUFFER, chunk.ssbo);
+		glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(PackedInstance) * chunk.instanceCount, bins[i].data(), GL_STATIC_DRAW);
+		glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+	}
+	instanceSSBO = 0; // Not used in chunked mode
 }
 
 // =====================================================================
 // Allocate per-LOD output buffers (shared by every pass of the frame)
 // =====================================================================
+GLuint InstancedGroup::s_SharedVisible[MAX_LOD_LEVELS + 1] = {};
+size_t InstancedGroup::s_SharedCapacity = 0;
+
+void InstancedGroup::EnsureSharedVisible(size_t count)
+{
+	if (count <= s_SharedCapacity && s_SharedVisible[0]) return;
+	s_SharedCapacity = std::max(count, s_SharedCapacity + s_SharedCapacity / 4);
+	for (GLuint& buffer : s_SharedVisible) {
+		if (!buffer) glGenBuffers(1, &buffer);
+		glBindBuffer(GL_SHADER_STORAGE_BUFFER, buffer);
+		glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(PackedInstance) * s_SharedCapacity, nullptr, GL_DYNAMIC_DRAW);
+	}
+	glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+}
+
 void InstancedGroup::AllocateLODBuffers()
 {
 	for (int lod = 0; lod < MAX_LOD_LEVELS; lod++) {
-		// Visible SSBO — sized to totalCount (worst case all visible at this LOD)
-		glGenBuffers(1, &lodLevels[lod].visibleSSBO);
-		glBindBuffer(GL_SHADER_STORAGE_BUFFER, lodLevels[lod].visibleSSBO);
-		glBufferData(GL_SHADER_STORAGE_BUFFER,
-			sizeof(PackedInstance) * totalCount,
-			nullptr,
-			GL_DYNAMIC_DRAW);
-		glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+		// The visible list is the shared scratch one (s_SharedVisible), bound at each cull
 
 		// Indirect draw buffer
 		DrawElementsIndirectCommand cmd = {};
@@ -313,11 +340,7 @@ void InstancedGroup::AllocateLODBuffers()
 // The cards' visible list and indirect command (only the group that draws a tree's impostor)
 void InstancedGroup::AllocateImpostorBuffers()
 {
-	if (impostorLevel.visibleSSBO || totalCount == 0) return;
-	glGenBuffers(1, &impostorLevel.visibleSSBO);
-	glBindBuffer(GL_SHADER_STORAGE_BUFFER, impostorLevel.visibleSSBO);
-	glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(PackedInstance) * totalCount, nullptr, GL_DYNAMIC_DRAW);
-	glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+	if (impostorLevel.indirectBuffer || totalCount == 0) return; // Its visible list: the shared scratch one
 
 	DrawElementsIndirectCommand cmd = {};
 	glGenBuffers(1, &impostorLevel.indirectBuffer);
@@ -328,7 +351,8 @@ void InstancedGroup::AllocateImpostorBuffers()
 
 void InstancedGroup::ReleaseImpostorBuffers()
 {
-	if (impostorLevel.visibleSSBO) { glDeleteBuffers(1, &impostorLevel.visibleSSBO); impostorLevel.visibleSSBO = 0; }
+	if (!GpuDispatch::OnMainThread()) { GpuDispatch::Run([this] { ReleaseImpostorBuffers(); }); return; }
+	impostorLevel.visibleSSBO = 0; // Shared scratch: not this group's to delete
 	if (impostorLevel.indirectBuffer) { glDeleteBuffers(1, &impostorLevel.indirectBuffer); impostorLevel.indirectBuffer = 0; }
 }
 
@@ -409,6 +433,13 @@ bool InstancedGroup::Cull(GLuint cullShaderID, const CullPass& pass)
 		return glm::length(center - pass.cameraPos) - radius > maxDist || !frustum.IsBoxVisible(bmin, bmax);
 	};
 	if (!useChunking && rejected(groupBoundsMin, groupBoundsMax)) return false;
+
+	// This cull's visible lists: the shared scratch ones. The draws of the group before read them:
+	// those reads complete before this cull writes
+	EnsureSharedVisible(totalCount);
+	for (int lod = 0; lod < MAX_LOD_LEVELS; lod++) lodLevels[lod].visibleSSBO = s_SharedVisible[lod];
+	if (impostorLevel.indirectBuffer) impostorLevel.visibleSSBO = s_SharedVisible[MAX_LOD_LEVELS];
+	glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_COMMAND_BARRIER_BIT);
 
 	glUseProgram(cullShaderID);
 
@@ -541,6 +572,9 @@ void InstancedGroup::DrawImpostors(const CullPass& pass, const glm::mat4& viewPr
 		if (debugLoc != -1) glUniform1i(debugLoc, (gs && gs->debugLODColoring) ? 1 : 0);
 		GLint colorLoc = glGetUniformLocation(sid, "lodDebugColor");
 		if (colorLoc != -1) glUniform3f(colorLoc, 1.0f, 0.85f, 0.1f); // YELLOW = impostor
+		// The leaves' season is the material's (foliage_shade.glsl), not baked: it can change at any time
+		glUniform1f(glGetUniformLocation(sid, "autumn"), material ? material->GetFloat("autumn") : 0.0f);
+		glUniform1f(glGetUniformLocation(sid, "autumnHue"), material ? material->GetFloat("autumnHue") : 0.0f);
 	}
 
 	// The card always faces the viewer, but its winding depends on the view basis
@@ -556,6 +590,7 @@ void InstancedGroup::DrawImpostors(const CullPass& pass, const glm::mat4& viewPr
 // =====================================================================
 GLuint InstancedGroup::velocityTarget = 0;
 bool InstancedGroup::foliageDepthPrepass = true;
+static constexpr float PREPASS_MAX_TRIANGLE_DENSITY = 800.0f; // Triangles per m2 of silhouette
 
 void InstancedGroup::DrawLODs(Shader& renderShader, const glm::mat4& projection,
 	const glm::mat4& view, const glm::vec3& cameraPos, const GraphicsSettings* gs)
@@ -663,6 +698,8 @@ void InstancedGroup::DrawLODs(Shader& renderShader, const glm::mat4& projection,
 		glUniform1i(glGetUniformLocation(shaderID, buf), textureLayers[i].displacementMap ? 1 : 0);
 		sprintf_s(buf, "layerData[%d].displacementScale", i);
 		glUniform1f(glGetUniformLocation(shaderID, buf), textureLayers[i].displacementScale);
+		sprintf_s(buf, "layerData[%d].breakRepetition", i);
+		glUniform1i(glGetUniformLocation(shaderID, buf), textureLayers[i].breakRepetition && textureLayers.size() > 1 ? 1 : 0);
 	}
 
 	// Alpha-tested cards (grass, leaves) are single quads: draw both sides
@@ -704,9 +741,13 @@ void InstancedGroup::DrawLODs(Shader& renderShader, const glm::mat4& projection,
 
 	// Foliage depth pre-pass (see foliageDepthPrepass): same program, same instances, so the
 	// depths match exactly and the lit pass can test GL_EQUAL. Shaders without the switch (or
-	// with tessellation) are drawn once as before.
+	// with tessellation) are drawn once as before. So are plants with many triangles for their size
+	// (a fern: thousands per square metre, next to a tree's couple of hundred): they are smaller
+	// than a pixel a few metres away, and drawing them twice costs more than the shading it saves.
+	const float worldRadius = std::max(meshBoundRadius * averageScale, 1e-3f);
+	const float triangleDensity = (sharedMesh->GetIndexCount() / 3) / (3.14159f * worldRadius * worldRadius);
 	GLint prepassLoc = glGetUniformLocation(shaderID, "depthPrepass");
-	bool prepass = foliageDepthPrepass && doubleSided && prepassLoc != -1 && !renderShader.HasTessellation()
+	bool prepass = foliageDepthPrepass && doubleSided && triangleDensity < PREPASS_MAX_TRIANGLE_DENSITY && prepassLoc != -1 && !renderShader.HasTessellation()
 		&& glIsEnabled(GL_DEPTH_TEST);
 	GLint oldDepthFunc = GL_LESS;
 	GLboolean oldDepthMask = GL_TRUE;
@@ -891,6 +932,7 @@ void InstancedGroup::CullAndDrawShadowOmni(GLuint cullShaderID, Shader& shadowSh
 // =====================================================================
 void InstancedGroup::Release()
 {
+	if (!GpuDispatch::OnMainThread()) { GpuDispatch::Run([this] { Release(); }); return; }
 	if (instanceSSBO) { glDeleteBuffers(1, &instanceSSBO); instanceSSBO = 0; }
 	if (visibilitySSBO) { glDeleteBuffers(1, &visibilitySSBO); visibilitySSBO = 0; }
 	ReleaseLODBuffers();
@@ -912,7 +954,7 @@ void InstancedGroup::Release()
 void InstancedGroup::ReleaseLODBuffers()
 {
 	for (int lod = 0; lod < MAX_LOD_LEVELS; lod++) {
-		if (lodLevels[lod].visibleSSBO) { glDeleteBuffers(1, &lodLevels[lod].visibleSSBO); lodLevels[lod].visibleSSBO = 0; }
+		lodLevels[lod].visibleSSBO = 0; // Shared scratch: not this group's to delete
 		if (lodLevels[lod].indirectBuffer) { glDeleteBuffers(1, &lodLevels[lod].indirectBuffer); lodLevels[lod].indirectBuffer = 0; }
 	}
 	ReleaseImpostorBuffers();

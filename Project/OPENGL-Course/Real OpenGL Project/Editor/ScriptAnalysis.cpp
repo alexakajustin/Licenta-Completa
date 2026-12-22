@@ -545,6 +545,9 @@ namespace ScriptAnalysis
 				a.line = toks[k].line;
 				a.isLocal = true;
 				if (functionName == "Update" && index == 0) a.fixedType = "number"; // Update(dt)
+				else if ((functionName == "OnCollisionEnter" || functionName == "OnCollisionStay") && index == 0) a.fixedType = "GameObject";
+				else if ((functionName == "OnCollisionEnter" || functionName == "OnCollisionStay") && index == 1) a.fixedType = "RaycastHit";
+				else if ((functionName == "OnCollisionExit" || functionName == "OnTriggerEnter" || functionName == "OnTriggerStay" || functionName == "OnTriggerExit") && index == 0) a.fixedType = "GameObject";
 				m_Assignments.push_back(a);
 				index++;
 			}
@@ -1200,6 +1203,13 @@ namespace ScriptAnalysis
 		static const Snip snippets[] = {
 			{ "Start", "function Start()\n\t$0\nend", "Called once when Play mode starts." },
 			{ "Update", "function Update(dt)\n\t$0\nend", "Called every frame; dt = seconds since the previous frame." },
+			{ "OnStop", "function OnStop()\n\t$0\nend", "Called when Play mode stops: put back what the script changed." },
+			{ "OnCollisionEnter", "function OnCollisionEnter(other, hit)\n\t$0\nend", "Called when this object starts colliding with another solid collider." },
+			{ "OnCollisionStay", "function OnCollisionStay(other, hit)\n\t$0\nend", "Called each physics step while colliding with another solid collider." },
+			{ "OnCollisionExit", "function OnCollisionExit(other)\n\t$0\nend", "Called when this object stops colliding with another solid collider." },
+			{ "OnTriggerEnter", "function OnTriggerEnter(other)\n\t$0\nend", "Called when another collider enters this trigger (or this enters a trigger)." },
+			{ "OnTriggerStay", "function OnTriggerStay(other)\n\t$0\nend", "Called each physics step while overlapping a trigger." },
+			{ "OnTriggerExit", "function OnTriggerExit(other)\n\t$0\nend", "Called when overlap with a trigger ends." },
 			{ "fori", "for i = 1, 10 do\n\t$0\nend", "Numeric for loop." },
 			{ "foripairs", "for i, item in ipairs($0) do\n\t\nend", "Loop over an array." },
 			{ "forpairs", "for key, value in pairs($0) do\n\t\nend", "Loop over a table." },
@@ -1541,7 +1551,7 @@ namespace ScriptAnalysis
 		for (const auto& s : model.Symbols())
 		{
 			if (s.kind != Kind::Function || s.isLocal) continue;
-			for (const char* cb : { "Start", "Update" })
+			for (const char* cb : { "Start", "Update", "OnStop", "OnCollisionEnter", "OnCollisionStay", "OnCollisionExit", "OnTriggerEnter", "OnTriggerStay", "OnTriggerExit" })
 				if (s.name != cb && Lower(s.name) == Lower(cb))
 					add(Diagnostic::Severity::Info, s.line + 1, 0, "The engine calls '" + std::string(cb) + "' (case-sensitive); '" + s.name + "' will never run");
 		}

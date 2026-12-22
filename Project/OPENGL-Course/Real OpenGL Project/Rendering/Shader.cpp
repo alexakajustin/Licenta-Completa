@@ -11,6 +11,7 @@
 #include "Core/ServiceLocator.h"
 #include "GraphicsSettings.h"
 #include "Rendering/VolumetricFog.h"
+#include "Core/GpuDispatch.h"
 
 Shader::Shader()
 {
@@ -158,6 +159,7 @@ void Shader::CreateFromFiles(const char* vertexLocation, const char* tcsLocation
 
 void Shader::CreateComputeShader(const char* computePath)
 {
+	if (!GpuDispatch::OnMainThread()) { GpuDispatch::Run([&] { CreateComputeShader(computePath); }); return; }
 	isComputeShader = true;
 	vertexPath = computePath;
 	fragmentPath = "";
@@ -201,6 +203,8 @@ void Shader::CreateComputeShader(const char* computePath)
 
 void Shader::CompileShader(const char* vertexCode, const char* fragmentCode)
 {
+	// GL (and the asset registry) belong to the main thread: chunk workers load materials too
+	if (!GpuDispatch::OnMainThread()) { GpuDispatch::Run([&] { CompileShader(vertexCode, fragmentCode); }); return; }
 	// try to create shader program
 	shaderID = glCreateProgram();
 
@@ -220,6 +224,7 @@ void Shader::CompileShader(const char* vertexCode, const char* fragmentCode)
 
 void Shader::CompileShader(const char* vertexCode, const char* geometryCode, const char* fragmentCode)
 {
+	if (!GpuDispatch::OnMainThread()) { GpuDispatch::Run([&] { CompileShader(vertexCode, geometryCode, fragmentCode); }); return; }
 	// try to create shader program
 	shaderID = glCreateProgram();
 
@@ -240,6 +245,7 @@ void Shader::CompileShader(const char* vertexCode, const char* geometryCode, con
 
 void Shader::CompileShader(const char* vertexCode, const char* tcsCode, const char* tesCode, const char* fragmentCode)
 {
+	if (!GpuDispatch::OnMainThread()) { GpuDispatch::Run([&] { CompileShader(vertexCode, tcsCode, tesCode, fragmentCode); }); return; }
 	shaderID = glCreateProgram();
 
 	if (!shaderID)
@@ -499,6 +505,7 @@ bool Shader::IsEngineManagedUniform(const std::string& n)
 		n_lower.find("shadow") != std::string::npos ||
 		n_lower.find("transform") != std::string::npos ||
 		n_lower.find("waterfoam") != std::string::npos || // Per-frame foam map (WaterFoamMap)
+		n_lower == "watercaustics" ||
 		n_lower.find("waterdetail") != std::string::npos || // Graphics Settings > Water
 		n_lower.find("waterreflection") != std::string::npos || // Planar reflection height (SceneManager)
 		n_lower.find("wind") != std::string::npos ||      // The scene's wind (WindBlock) and plant wind, set per draw
@@ -564,6 +571,7 @@ void Shader::UseShader()
 
 void Shader::ClearShader()
 {
+	if (shaderID != 0 && !GpuDispatch::OnMainThread()) { GpuDispatch::Run([this] { ClearShader(); }); return; }
 	if (shaderID != 0)
 	{
 		glDeleteProgram(shaderID);

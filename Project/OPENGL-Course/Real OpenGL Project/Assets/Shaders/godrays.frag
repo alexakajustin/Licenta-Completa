@@ -9,6 +9,7 @@ uniform sampler2D depthMap;
 uniform sampler2D cloudMask;  // Accumulated sky, alpha = cloud transmittance
 uniform int useCloudMask;     // 0 = no volumetric clouds (open sky everywhere)
 uniform vec3 sunDir; // Direction TO the sun
+uniform int skyDrawsSun;      // 1 = the sky already has a sun of the right size (sky_composite.frag)
 uniform vec3 sunColor;
 uniform mat4 projection;
 uniform mat4 view;
@@ -17,6 +18,8 @@ uniform float exposure;
 uniform float decay;
 uniform float density;
 uniform float weight;
+uniform float sunRays;        // Strength of the fine rays around the sun itself
+uniform float sunSize;        // Its disc, times the real sun's
 
 const int NUM_SAMPLES = 80;
 
@@ -26,6 +29,41 @@ float SkyLight(vec2 uv)
 {
     if (texture(depthMap, uv).r < 1.0) return 0.0;
     return useCloudMask == 1 ? texture(cloudMask, uv).a : 1.0;
+}
+
+float Hash1(float n) { return fract(sin(n * 127.1 + 11.7) * 43758.5453); }
+
+// Smooth noise around a circle, 'cells' of it
+float Around(float turn, float cells)
+{
+    float x = turn * cells, i = floor(x), f = x - i;
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(Hash1(mod(i, cells) + cells), Hash1(mod(i + 1.0, cells) + cells), f);
+}
+
+// The rays an eye (its lens' fibres) or an aperture draws around the sun: fine needles of all
+// lengths, a few long ones among them. As strong as the part of the disc that can be seen, so they
+// flare up when it comes out from behind a tree or a cloud
+vec3 SunRays(vec2 sunUV)
+{
+    vec2 aspect = vec2(textureSize(depthMap, 0));
+    aspect /= aspect.y;
+    float unit = abs(projection[1][1]) * 0.5;               // Screen heights per radian
+    float disc = 0.0047 * sunSize * unit;
+    float seen = 0.0;
+    for (int k = 0; k < 16; k++) {
+        float a = float(k) * 2.39996, d = sqrt((float(k) + 0.5) / 16.0) * disc;
+        vec2 uv = sunUV + vec2(cos(a), sin(a)) * d / aspect;
+        if (all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) seen += SkyLight(uv) / 16.0;
+    }
+    if (seen <= 0.001) return vec3(0.0);
+    vec2 v = (TexCoord - sunUV) * aspect;
+    float degrees = length(v) / unit * 57.2958, turn = atan(v.y, v.x) / 6.2831853 + 0.5;
+    float needles = pow(Around(turn, 61.0) * Around(turn, 149.0), 1.6) * exp(-degrees / 3.0)
+                  + pow(Around(turn, 23.0), 7.0) * (0.5 + 0.5 * Around(turn, 211.0)) * exp(-degrees / 7.5) * 0.7;
+    float start = smoothstep(disc / unit * 57.2958 * 0.6, disc / unit * 57.2958 * 1.6, degrees);
+    vec3 tint = sunColor / max(max(sunColor.r, sunColor.g), max(sunColor.b, 1e-3));
+    return mix(vec3(1.0), tint, clamp(0.35 + degrees / 14.0, 0.0, 1.0)) * needles * start * seen * smoothstep(-0.05, 0.02, sunDir.y);
 }
 
 void main()
@@ -75,7 +113,7 @@ void main()
     float wdots = dot(normalize(WorldDir), sunDir);
     float sunDisk = 0.0;
     float sunThreshold = 0.9995; 
-    if (wdots > sunThreshold) {
+    if (skyDrawsSun == 0 && wdots > sunThreshold) {
         sunDisk = smoothstep(sunThreshold, 1.0, wdots) * 0.8 * SkyLight(TexCoord);
     }
 
@@ -85,6 +123,7 @@ void main()
     
     vec3 finalColor = godRayColor + sunDiskColor;
     finalColor = clamp(finalColor, 0.0, 1.2); 
+    if (sunRays > 0.0) finalColor += SunRays(sunScreenPos) * sunRays * 0.45 * facingFade;
     
     FragColor = vec4(finalColor, 1.0);
 }

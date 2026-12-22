@@ -1,4 +1,5 @@
 #pragma once
+#include <thread>
 #include "Nodes/NodeGraph.h"
 #include "Scene/SceneManager.h"
 #include "Scene/GameObject.h"
@@ -87,30 +88,47 @@ public:
 			grid[Key((int)std::floor(sources[i].x / reach), (int)std::floor(sources[i].y / reach))].push_back(i);
 
 		ctx.Progress(10.0f, "Measuring " + std::to_string(points.size()) + " points...");
+		// Every point on its own: decided in parallel, gathered in the original order
+		std::vector<char> keepIt(points.size());
+		auto decide = [&](size_t begin, size_t end) {
+			for (size_t pi = begin; pi < end; pi++) {
+				const auto& p = points[pi];
+				glm::vec2 xz(p.position.x, p.position.z);
+				int cx = (int)std::floor(xz.x / reach), cz = (int)std::floor(xz.y / reach);
+				float best = 1e30f;
+				for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+					auto it = grid.find(Key(cx + dx, cz + dz));
+					if (it == grid.end()) continue;
+					for (int i : it->second) {
+						glm::vec2 d = sources[i] - xz;
+						best = std::min(best, d.x * d.x + d.y * d.y);
+					}
+				}
+				float dist = best < 1e29f ? std::sqrt(best) : 1e9f;
+				float keep;
+				if (dist < ignoreBelow) keep = 0.0f;
+				else {
+					float t = radius > inner ? glm::clamp((dist - inner) / (radius - inner), 0.0f, 1.0f) : (dist <= inner ? 0.0f : 1.0f);
+					float nearness = std::pow(1.0f - t, std::max(falloff, 0.1f)); // 1 at Inner, 0 at Radius
+					keep = mode == 0 ? nearness : 1.0f - nearness;
+				}
+				keepIt[pi] = Hash(p.position) < keep ? 1 : 0;
+			}
+		};
+		unsigned threads = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+		if (points.size() < 20000) threads = 1;
+		std::vector<std::thread> pool;
+		size_t per = (points.size() + threads - 1) / threads;
+		for (unsigned t = 1; t < threads; t++) {
+			size_t b = t * per, e = std::min(points.size(), b + per);
+			if (b < e) pool.emplace_back(decide, b, e);
+		}
+		decide(0, std::min(points.size(), per));
+		for (auto& th : pool) th.join();
+
 		TransformList passed, rejected;
 		passed.reserve(points.size());
-		for (const auto& p : points) {
-			glm::vec2 xz(p.position.x, p.position.z);
-			int cx = (int)std::floor(xz.x / reach), cz = (int)std::floor(xz.y / reach);
-			float best = 1e30f;
-			for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
-				auto it = grid.find(Key(cx + dx, cz + dz));
-				if (it == grid.end()) continue;
-				for (int i : it->second) {
-					glm::vec2 d = sources[i] - xz;
-					best = std::min(best, d.x * d.x + d.y * d.y);
-				}
-			}
-			float dist = best < 1e29f ? std::sqrt(best) : 1e9f;
-			float keep;
-			if (dist < ignoreBelow) keep = 0.0f;
-			else {
-				float t = radius > inner ? glm::clamp((dist - inner) / (radius - inner), 0.0f, 1.0f) : (dist <= inner ? 0.0f : 1.0f);
-				float nearness = std::pow(1.0f - t, std::max(falloff, 0.1f)); // 1 at Inner, 0 at Radius
-				keep = mode == 0 ? nearness : 1.0f - nearness;
-			}
-			(Hash(p.position) < keep ? passed : rejected).push_back(p);
-		}
+		for (size_t pi = 0; pi < points.size(); pi++) (keepIt[pi] ? passed : rejected).push_back(points[pi]);
 		ctx.Info(std::to_string(passed.size()) + " passed, " + std::to_string(rejected.size()) + " rejected (" + std::to_string(sources.size()) + " objects)");
 		Out(0, NodeValue::FromPoints(std::move(passed)));
 		Out(1, NodeValue::FromPoints(std::move(rejected)));

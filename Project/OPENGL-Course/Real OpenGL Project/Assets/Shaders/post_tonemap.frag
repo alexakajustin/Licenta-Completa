@@ -2,7 +2,7 @@
 
 /**
  * @file post_tonemap.frag
- * @brief Final image (Rendering/PostProcess.h): exposure, tone mapping and contrast-adaptive
+ * @brief Final image (Rendering/PostProcess.h): bloom, exposure, tone mapping and contrast-adaptive
  * sharpening of the HDR scene, written into the viewport.
  *
  * The scene is lit straight into display values (the materials are tuned that way), so the
@@ -14,7 +14,8 @@
  * partially (strength) and within a range, plus a manual compensation in EV.
  *
  * Sharpening: AMD FidelityFX CAS (5-tap form) on the tone-mapped values; it sharpens less where
- * the neighbourhood already has strong contrast, so edges do not ring.
+ * the neighbourhood already has strong contrast, and never goes past the colours around the pixel:
+ * trees against the sky had a bright outline, which trembled more than the tree itself.
  */
 
 out vec4 FragColor;
@@ -29,6 +30,8 @@ uniform float exposureRange;  ///< Max adaptation (EV, both ways)
 uniform float exposureBias;   ///< Manual compensation (EV)
 uniform int tonemapper;       ///< 0 neutral, 1 AgX, 2 ACES
 uniform float sharpness;      ///< 0 = none, 1 = strongest
+uniform sampler2D bloomTexture; ///< The scene's light spread by the lens (linear)
+uniform float bloomIntensity; ///< Its share of the scene's light
 
 vec3 NeutralShoulder(vec3 x)
 {
@@ -64,10 +67,13 @@ vec3 ACES(vec3 x)
 }
 
 float gExposure;
+vec3 gBloom = vec3(0.0);      ///< Of this pixel (its neighbours', for the sharpening, are the same)
 
 vec3 Tonemap(vec3 c)
 {
-    c = max(c, vec3(0.0)) * gExposure;
+    c = max(c, vec3(0.0));
+    if (bloomIntensity > 0.0) c = pow(mix(pow(c, vec3(2.2)), gBloom, bloomIntensity), vec3(1.0 / 2.2)); // In linear light
+    c *= gExposure;
     if (tonemapper == 1) return AgX(pow(c, vec3(2.2)));
     if (tonemapper == 2) return pow(ACES(pow(c, vec3(2.2))), vec3(1.0 / 2.2));
     return clamp(NeutralShoulder(c), 0.0, 1.0);
@@ -81,6 +87,7 @@ void main()
         ev += clamp((log2(exposureKey) - avgLog) * exposureStrength, -exposureRange, exposureRange);
     }
     gExposure = exp2(ev);
+    if (bloomIntensity > 0.0) gBloom = textureLod(bloomTexture, TexCoord, 0.0).rgb;
 
     ivec2 p = ivec2(gl_FragCoord.xy);
     ivec2 maxP = textureSize(source, 0) - 1;
@@ -99,5 +106,6 @@ void main()
     float peak = -1.0 / mix(8.0, 5.0, sharpness);
     vec3 wgt = amp * peak;
     vec3 result = (c + (n + s + e + w) * wgt) / (1.0 + 4.0 * wgt);
-    FragColor = vec4(clamp(result, 0.0, 1.0), 1.0);
+    vec3 room = (mx - mn) * 0.06; // A little past them: detail gains contrast, an outline cannot be seen
+    FragColor = vec4(clamp(result, max(mn - room, 0.0), min(mx + room, 1.0)), 1.0);
 }

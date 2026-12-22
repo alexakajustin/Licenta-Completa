@@ -9,6 +9,7 @@
 #include "Scene/CapsuleCollider.h"
 #include "Scene/MeshCollider.h"
 #include "Scene/Player.h"
+#include "Scene/AudioSource.h"
 #include "Lighting/LightObject.h"
 
 #include <cctype>
@@ -136,6 +137,7 @@ namespace ScriptReference
 			else if (dynamic_cast<const CapsuleCollider*>(component)) getter = "GetCapsuleCollider";
 			else if (dynamic_cast<const MeshCollider*>(component)) getter = "GetMeshCollider";
 			else if (dynamic_cast<const Player*>(component)) getter = "GetPlayer";
+			else if (dynamic_cast<const AudioSource*>(component)) getter = "GetAudioSource";
 
 			std::string type = component->GetName();
 			expr = getter ? obj + ":" + getter + "()" : obj + ":GetComponent(" + LuaString(type) + ")";

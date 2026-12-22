@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003" DefaultTargets="Build">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -199,6 +199,9 @@
     <ClCompile Include="Tests\GISceneTest_tmp.cpp" />
     <ClCompile Include="Rendering\Reflections.cpp" />
     <ClCompile Include="Rendering\AmbientOcclusion.cpp" />
+    <ClCompile Include="Rendering\PlanarReflection.cpp" />
+    <ClCompile Include="Rendering\SkyPass.cpp" />
+    <ClCompile Include="Rendering\CloudVolume.cpp" />
     <ClCompile Include="Rendering\PostProcess.cpp" />
     <ClCompile Include="Procedural\BeautifulErosionNode.cpp" />
     <ClCompile Include="Core\Camera.cpp" />
@@ -282,6 +285,10 @@
     <ClCompile Include="Procedural\HydraulicErosionNode.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Procedural\LandscapeErosionNode.cpp" />
+    <ClCompile Include="Procedural\LandscapeEvolution.cpp" />
+    <ClCompile Include="Procedural\FlowRouting.cpp" />
+    <ClCompile Include="Procedural\ParallelRows.cpp" />
     <ClCompile Include="External Libs\imnodes\imnodes.cpp" />
     <ClCompile Include="Core\AssetManager.cpp" />
     <ClCompile Include="Core\ServiceLocator.cpp" />
@@ -294,6 +301,10 @@
     <ClCompile Include="Tests\NodeGraphTests.cpp" />
     <ClCompile Include="Tests\ResourceTests.cpp" />
     <ClCompile Include="Tests\ScriptEditorTests.cpp" />
+    <ClCompile Include="Tests\ChunkWorldTests.cpp" />
+    <ClCompile Include="Tests\WorldRiversTests.cpp" />
+    <ClCompile Include="Tests\LandscapeTests.cpp" />
+    <ClCompile Include="Tests\PhysicsAudioTests.cpp" />
     <ClCompile Include="Simulation\PhysicsSystem.cpp" />
     <ClCompile Include="Scene\RigidBody.cpp" />
     <ClCompile Include="External Libs\Lua\lapi.c" />
@@ -334,7 +345,13 @@
     <ClCompile Include="Scene\LuaScriptComponent.cpp" />
     <ClCompile Include="Core\ResourceHandle.cpp" />
     <ClCompile Include="Core\ScriptApi.cpp" />
+    <ClCompile Include="Procedural\ChunkWorld.cpp" />
+    <ClCompile Include="Procedural\WorldRivers.cpp" />
+    <ClCompile Include="Core\GpuDispatch.cpp" />
+    <ClCompile Include="Procedural\TerrainChunks.cpp" />
     <ClCompile Include="Scene\GameObjectRegistry.cpp" />
+    <ClCompile Include="Core\AudioSystem.cpp" />
+    <ClCompile Include="Scene\AudioSource.cpp" />
     <ClCompile Include="Editor\ScriptEditor.cpp" />
     <ClCompile Include="Editor\ScriptReference.cpp" />
     <ClCompile Include="Editor\ScriptAnalysis.cpp" />
@@ -678,6 +695,10 @@
     <ClInclude Include="Procedural\InteriorStructure.h" />
     <ClInclude Include="Procedural\SolarSystemNode.h" />
     <ClInclude Include="Procedural\HydraulicErosionNode.h" />
+    <ClInclude Include="Procedural\LandscapeErosionNode.h" />
+    <ClInclude Include="Procedural\LandscapeEvolution.h" />
+    <ClInclude Include="Procedural\FlowRouting.h" />
+    <ClInclude Include="Procedural\ParallelRows.h" />
     <ClInclude Include="Procedural\DropletErosion.h" />
     <ClInclude Include="Procedural\ThermalErosion.h" />
     <ClInclude Include="Procedural\Noise3D.h" />
@@ -1073,6 +1094,9 @@
     <ClInclude Include="Rendering\GlobalIllumination.h" />
     <ClInclude Include="Rendering\Reflections.h" />
     <ClInclude Include="Rendering\AmbientOcclusion.h" />
+    <ClInclude Include="Rendering\PlanarReflection.h" />
+    <ClInclude Include="Rendering\SkyPass.h" />
+    <ClInclude Include="Rendering\CloudVolume.h" />
     <ClInclude Include="Rendering\PostProcess.h" />
     <ClInclude Include="Editor\EditorUI.h" />
     <ClInclude Include="Core\Frustum.h" />
@@ -1161,7 +1185,14 @@
     <ClInclude Include="Scene\LuaScriptComponent.h" />
     <ClInclude Include="Core\ResourceHandle.h" />
     <ClInclude Include="Core\ScriptApi.h" />
+    <ClInclude Include="Procedural\ChunkWorld.h" />
+    <ClInclude Include="Procedural\WorldRivers.h" />
+    <ClInclude Include="Core\GpuDispatch.h" />
+    <ClInclude Include="Procedural\TerrainChunks.h" />
     <ClInclude Include="Scene\GameObjectRegistry.h" />
+    <ClInclude Include="Core\AudioSystem.h" />
+    <ClInclude Include="Scene\AudioSource.h" />
+    <ClInclude Include="External Libs\miniaudio\miniaudio.h" />
     <ClInclude Include="Editor\ScriptEditor.h" />
     <ClInclude Include="Editor\ScriptReference.h" />
     <ClInclude Include="Editor\ScriptAnalysis.h" />

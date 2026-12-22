@@ -24,9 +24,12 @@
 #include "Rendering/Shader.h"
 #include "Rendering/VolumetricFog.h"
 #include "Rendering/CloudShadows.h"
+#include "Rendering/CloudVolume.h"
 #include "Rendering/TemporalAA.h"
 #include "Rendering/PostProcess.h"
 #include "Rendering/AmbientOcclusion.h"
+#include "Rendering/PlanarReflection.h"
+#include "Rendering/SkyPass.h"
 #include "Rendering/Reflections.h"
 #include "Rendering/GlobalIllumination.h"
 #include <vector>
@@ -142,17 +145,11 @@ private:
 	void RenderImGuiPlatformWindows();
 	void SetupModernNodeTheme();
 	GLuint viewportFBO = 0;
-	// Half-resolution target for the ray-marched atmospheric sky (upscaled into the viewport)
-	GLuint skyHalfFBO = 0, skyHalfTexture = 0;
-	int skyHalfW = 0, skyHalfH = 0;
-	// Temporal accumulation of the half-res sky (ping-pong); alpha = cloud transmittance
-	GLuint skyHistoryFBO[2] = { 0, 0 }, skyHistoryTexture[2] = { 0, 0 };
-	int skyHistoryIndex = 0;          // History written this frame
-	bool skyHistoryValid = false;
-	glm::mat4 skyPrevViewProjRot = glm::mat4(1.0f);
-	unsigned int skyFrameCounter = 0;
+	SkyPass viewportSky, reflectionSky; // The ray-marched sky of each view, with its own history
+	PlanarReflection planarReflection;  // The scene mirrored in the water nearest the camera
+	void RenderSky(SkyPass& pass, GLuint fbo, int width, int height, const glm::mat4& proj, const glm::mat4& vw, bool sunDisc);
 	// Tileable 3D noise volumes for the clouds (generated once by cloud_noise.glsl)
-	GLuint cloudShapeNoiseTex = 0, cloudDetailNoiseTex = 0;
+	CloudVolume clouds;
 	TemporalAA taa;              // Temporal anti-aliasing of the viewport
 	PostProcess postProcess;     // Exposure, tone mapping and sharpening of the HDR viewport
 	AmbientOcclusion ambientOcclusion; // GTAO, half resolution
@@ -162,7 +159,6 @@ private:
 	glm::mat4 prevSceneViewProj = glm::mat4(1.0f);
 	int prevSceneWidth = 0, prevSceneHeight = 0;
 	CloudShadowMap cloudShadows; // The clouds' shadows on the scene (sampled by every lit shader)
-	void InitCloudNoise();
 	void SetAtmosphericSkyUniforms(const glm::mat4& invProj, const glm::mat4& invView, int jitterFrame);
 	GLuint viewportTexture = 0;
 	GLuint viewportDepth = 0;
@@ -177,15 +173,6 @@ private:
 	GLuint gameViewportDepth = 0;
 	int currentGameViewportWidth = 0;
 	int currentGameViewportHeight = 0;
-
-	// Water Reflection FBO
-	void InitReflectionFBO();
-	void ResizeReflectionFBO(int width, int height);
-	GLuint reflectionFBO = 0;
-	GLuint reflectionTexture = 0;
-	GLuint reflectionDepth = 0;
-	int reflectionWidth = 0;
-	int reflectionHeight = 0;
 
 	// Water Refraction FBO
 	void InitRefractionFBO();
@@ -204,9 +191,6 @@ private:
 	Shader volumetricSkyShader;
 	Shader universeSkyShader;
 	VolumetricFog volumetricFog;
-	Shader skyTemporalShader;
-	Shader skyUpsampleShader;
-	Shader cloudNoiseShader;
 
 	GLuint quadVAO = 0;
 	GLuint quadVBO = 0;

@@ -23,6 +23,7 @@
 #include "Scene/MeshCollider.h"
 #include "Scene/CapsuleCollider.h"
 #include "Scene/RigidBody.h"
+#include "Scene/AudioSource.h"
 #include <filesystem>
 #include <set>
 #include <cstring>
@@ -685,7 +686,7 @@ void EditorUI::RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Came
 			auto pick = [&](GraphNode* sceneObject, const std::string& name) {
 				if (!name.empty()) sceneObject->SetParamObjects("selectedName", { name });
 			};
-			auto mountains = [&](const char* erosionType) {
+			auto mountains = [&](const char* erosionType, bool naturalRivers = false) {
 				nodeGraph.Clear();
 				GraphNode* input = add("scene_object", 0, 150);
 				GraphNode* noise = add("perlin_noise", 260, 150);
@@ -701,6 +702,12 @@ void EditorUI::RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Came
 				river->SetParamValue("baseDepth", 1.0);
 				river->SetParamValue("baseWidth", 15.0);
 				river->SetParamValue("smoothPasses", 8);
+				if (naturalRivers) {
+					// The rivers of the valleys the erosion carved, and its lakes
+					river->SetParamValue("network", 1);
+					river->SetParamValue("baseDepth", 2.2);
+					river->SetParamValue("baseWidth", 8.0);
+				} else river->SetParamValue("network", 0);
 				link(input, "mesh", noise, "mesh");
 				link(noise, "mesh", erosion, "mesh");
 				link(erosion, "mesh", river, "mesh");
@@ -768,6 +775,7 @@ void EditorUI::RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Came
 			}
 			if (ImGui::MenuItem("Cinematic Mountains (1000m)")) mountains("hydraulic_erosion");
 			if (ImGui::MenuItem("Cinematic Mountains V2 (1000m)")) mountains("beautiful_erosion");
+			if (ImGui::MenuItem("Alpine Valleys, Rivers and Lakes (1000m)")) mountains("landscape_erosion", true);
 			if (ImGui::MenuItem("Procedural City"))
 			{
 				nodeGraph.Clear();
@@ -1259,6 +1267,7 @@ void EditorUI::RenderHierarchy(SceneManager& scene, int winHeight, Camera* camer
 		if (ImGui::BeginPopupContextWindow("HierarchyContext", ImGuiPopupFlags_MouseButtonRight))
 		{
 			glm::vec3 spawnPos = camera ? camera->getCameraPosition() + camera->getCameraDirection() * 10.0f : glm::vec3(0.0f);
+			if (ImGui::MenuItem("Create Empty")) scene.CreateGameObject("Empty Object", spawnPos);
 			if (ImGui::BeginMenu("Create GameObject"))
 			{
 				if (ImGui::MenuItem("Plane")) scene.CreateGameObject("Plane", spawnPos);
@@ -1704,6 +1713,8 @@ void EditorUI::RenderInspector(SceneManager& scene, int winWidth, int winHeight)
 					ImGui::DragFloat("Opacity", &layer.opacity, 0.01f, 0.0f, 1.0f);
 					ImGui::DragFloat("Tiling", &layer.tiling, 0.1f, 0.01f, 100.0f);
 					ImGui::DragFloat("Disp Scale", &layer.displacementScale, 0.01f, 0.0f, 1.0f);
+					ImGui::Checkbox("Break repetition", &layer.breakRepetition);
+					if (ImGui::IsItemHovered()) ImGui::SetTooltip("Hides the repeating of the texture on large ground.\nOff for bricks, planks and other patterns that must line up");
 
 					if (layer.blendMode == LayerBlendMode::Height || layer.blendMode == LayerBlendMode::HeightSlope) {
 						ImGui::DragFloat("Height Min", &layer.heightMin, 1.0f, -1000.0f, 10000.0f);
@@ -1936,6 +1947,9 @@ void EditorUI::RenderInspector(SceneManager& scene, int winWidth, int winHeight)
 			if (ImGui::BeginPopup("AddComponentPopup")) {
 				if (ImGui::MenuItem("Lua Script")) {
 					selected->AddComponent<LuaScriptComponent>("");
+				}
+				if (ImGui::MenuItem("AudioSource")) {
+					selected->AddComponent<AudioSource>("");
 				}
 				if (ImGui::MenuItem("BoxCollider")) {
 					selected->AddComponent<BoxCollider>();
@@ -2177,11 +2191,16 @@ void EditorUI::RenderGraphicsSettings(SceneManager* sceneManager)
 			ImGui::SliderFloat("Adaptation Range (EV)", &g.exposureRange, 0.0f, 4.0f, "%.1f");
 			ImGui::SliderFloat("Adaptation Speed", &g.exposureAdaptSpeed, 0.1f, 6.0f, "%.1f");
 			if (!g.autoExposure) ImGui::EndDisabled();
+			ImGui::SliderFloat("Bloom", &g.bloomIntensity, 0.0f, 0.3f, "%.3f");
+			if (ImGui::IsItemHovered()) ImGui::SetTooltip("Share of the light the lens scatters around bright things:\nthe sun, its glints on the water, the lit edges of clouds. 0 = none");
+			ImGui::SliderFloat("Bloom Spread", &g.bloomSpread, 0.0f, 0.95f, "%.2f");
+			if (ImGui::IsItemHovered()) ImGui::SetTooltip("A tight glow or a wide veil of light");
 			if (ImGui::Button("Reset Defaults##Exposure", ImVec2(-1, 0))) {
 				GraphicsSettings d;
 				g.tonemapper = d.tonemapper; g.autoExposure = d.autoExposure; g.exposureCompensation = d.exposureCompensation;
 				g.exposureKey = d.exposureKey; g.exposureStrength = d.exposureStrength; g.exposureRange = d.exposureRange;
 				g.exposureAdaptSpeed = d.exposureAdaptSpeed;
+				g.bloomIntensity = d.bloomIntensity; g.bloomSpread = d.bloomSpread;
 			}
 		}
 
@@ -2385,7 +2404,16 @@ void EditorUI::RenderGraphicsSettings(SceneManager* sceneManager)
 			GraphicsSettings& g = *graphicsSettingsPtr;
 			ImGui::SliderFloat("Detail Distance##water", &g.waterDetail, 0.5f, 6.0f, "x %.1f", ImGuiSliderFlags_Logarithmic);
 			if (ImGui::IsItemHovered()) ImGui::SetTooltip("How far the fine ripples and the foam bubbles of lakes and rivers keep their detail.\nx 1 = until they would start to shimmer, x 2 = twice as far (more shimmer near the horizon).");
-			if (ImGui::Button("Reset Defaults##Water", ImVec2(-1, 0))) g.waterDetail = GraphicsSettings().waterDetail;
+			ImGui::SliderFloat("Reflection Resolution##water", &g.waterReflectionScale, 0.25f, 1.0f, "x %.2f");
+			if (ImGui::IsItemHovered()) ImGui::SetTooltip("Resolution of the mirrored scene, as a share of the viewport's.\nThe ripples blur it: x 0.5 is enough for most water, x 1 for a glassy lake.");
+			ImGui::SliderFloat("Caustics##water", &g.waterCaustics, 0.0f, 2.0f, "%.2f");
+			if (ImGui::IsItemHovered()) ImGui::SetTooltip("Sunlight the ripples focus on the bed of clear, shallow water (0 = none).");
+			if (ImGui::Button("Reset Defaults##Water", ImVec2(-1, 0))) {
+				GraphicsSettings defaults;
+				g.waterDetail = defaults.waterDetail;
+				g.waterReflectionScale = defaults.waterReflectionScale;
+				g.waterCaustics = defaults.waterCaustics;
+			}
 		}
 
 		if (ImGui::CollapsingHeader("Shadows", ImGuiTreeNodeFlags_DefaultOpen))
@@ -2400,6 +2428,8 @@ void EditorUI::RenderGraphicsSettings(SceneManager* sceneManager)
 			if (ImGui::IsItemHovered()) ImGui::SetTooltip("Per cascade");
 			ImGui::SliderFloat("Cascade Split", &g.shadowCascadeSplit, 0.0f, 1.0f, "%.2f");
 			if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = even split distances, 1 = logarithmic (sharper near the camera, coarser far away)");
+			ImGui::Checkbox("Spread Updates", &g.shadowSpreadUpdates);
+			if (ImGui::IsItemHovered()) ImGui::SetTooltip("The shadows near the camera are redrawn every frame, the further ones every 2nd and 4th.\nMuch cheaper in dense forests; off = everything, every frame.");
 			ImGui::SliderInt("Shadow LOD Bias", &g.shadowLodBias, 0, 2);
 			if (ImGui::IsItemHovered()) ImGui::SetTooltip("Each further cascade may draw a cheaper LOD (0 = always the LOD the camera sees)");
 			ImGui::DragFloat("Grass Shadow Distance", &g.detailShadowDistance, 0.5f, 0.0f, 200.0f, "%.0f m");
@@ -2410,6 +2440,7 @@ void EditorUI::RenderGraphicsSettings(SceneManager* sceneManager)
 				g.shadowCascades = defaults.shadowCascades;
 				g.shadowResolution = defaults.shadowResolution;
 				g.shadowCascadeSplit = defaults.shadowCascadeSplit;
+				g.shadowSpreadUpdates = defaults.shadowSpreadUpdates;
 				g.shadowLodBias = defaults.shadowLodBias;
 				g.detailShadowDistance = defaults.detailShadowDistance;
 			}
@@ -2446,6 +2477,12 @@ void EditorUI::RenderGraphicsSettings(SceneManager* sceneManager)
 				if (ImGui::IsItemHovered()) ImGui::SetTooltip("The sun's illuminance on the sky and the haze");
 				ImGui::SliderFloat("Time of Day Exposure", &graphicsSettingsPtr->timeOfDayExposure, 0.0f, 1.0f);
 				if (ImGui::IsItemHovered()) ImGui::SetTooltip("How much of the light lost at a low sun the exposure gives back, like a camera adapting:\n0 = the blue hour as dark as it is, 1 = as bright as noon");
+				ImGui::SliderFloat("Sun Size", &graphicsSettingsPtr->sunSize, 1.0f, 10.0f, "%.1fx");
+				if (ImGui::IsItemHovered()) ImGui::SetTooltip("The sun's disc, times its real size. Near the horizon it looks bigger still");
+				ImGui::SliderFloat("Sun Glow", &graphicsSettingsPtr->sunGlow, 0.0f, 3.0f, "%.2f");
+				if (ImGui::IsItemHovered()) ImGui::SetTooltip("The bright air close around the sun (the bloom comes on top)");
+				ImGui::SliderFloat("Sun Rays", &graphicsSettingsPtr->sunRays, 0.0f, 3.0f, "%.2f");
+				if (ImGui::IsItemHovered()) ImGui::SetTooltip("The fine rays an eye sees around the sun. Part of the God Rays pass");
 				if (!graphicsSettingsPtr->physicalAtmosphere) ImGui::EndDisabled();
 				if (ImGui::Button("Reset Defaults##Atmosphere", ImVec2(-1, 0))) {
 					GraphicsSettings defaults;
@@ -2454,6 +2491,9 @@ void EditorUI::RenderGraphicsSettings(SceneManager* sceneManager)
 					graphicsSettingsPtr->aerialPerspectiveScale = defaults.aerialPerspectiveScale;
 					graphicsSettingsPtr->skyIntensity = defaults.skyIntensity;
 					graphicsSettingsPtr->timeOfDayExposure = defaults.timeOfDayExposure;
+					graphicsSettingsPtr->sunSize = defaults.sunSize;
+					graphicsSettingsPtr->sunGlow = defaults.sunGlow;
+					graphicsSettingsPtr->sunRays = defaults.sunRays;
 				}
 				ImGui::Separator();
 
@@ -2469,7 +2509,10 @@ void EditorUI::RenderGraphicsSettings(SceneManager* sceneManager)
 				ImGui::SliderFloat("Cloud Type", &graphicsSettingsPtr->cloudsLayer, 0.0f, 1.0f);
 				if (ImGui::IsItemHovered()) ImGui::SetTooltip("0 = cumulus: towers with blue sky between them. 1 = stratocumulus: a broad low layer of sheets and rolls, lit from below at sunset");
 				ImGui::SliderFloat("Cloud Speed", &graphicsSettingsPtr->cloudsSpeed, 0.0f, 0.5f);
-				ImGui::SliderFloat("Cloud Sharpness", &graphicsSettingsPtr->cloudsSharpness, 0.05f, 0.5f);
+				ImGui::SliderFloat("Cloud Sharpness", &graphicsSettingsPtr->cloudsSharpness, 0.05f, 1.0f);
+				if (ImGui::IsItemHovered()) ImGui::SetTooltip("How deep the fine billows and wisps are carved");
+				ImGui::SliderFloat("High Clouds", &graphicsSettingsPtr->cloudsHigh, 0.0f, 1.0f);
+				if (ImGui::IsItemHovered()) ImGui::SetTooltip("Cirrus: thin combed veils of ice far above the other clouds, glowing around the sun. 0 = none");
 				ImGui::Checkbox("Cloud Shadows", &graphicsSettingsPtr->cloudShadowsEnabled);
 				if (ImGui::IsItemHovered()) ImGui::SetTooltip("The clouds shade the ground, the water and the fog under them, and the shadows drift with them");
 				if (!graphicsSettingsPtr->cloudShadowsEnabled) ImGui::BeginDisabled();
@@ -2482,6 +2525,7 @@ void EditorUI::RenderGraphicsSettings(SceneManager* sceneManager)
 					graphicsSettingsPtr->cloudsLayer = defaults.cloudsLayer;
 					graphicsSettingsPtr->cloudsSpeed = defaults.cloudsSpeed;
 					graphicsSettingsPtr->cloudsSharpness = defaults.cloudsSharpness;
+					graphicsSettingsPtr->cloudsHigh = defaults.cloudsHigh;
 					graphicsSettingsPtr->cloudShadowsEnabled = defaults.cloudShadowsEnabled;
 					graphicsSettingsPtr->cloudShadowStrength = defaults.cloudShadowStrength;
 				}

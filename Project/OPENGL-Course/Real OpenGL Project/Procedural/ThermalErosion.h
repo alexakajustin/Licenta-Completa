@@ -13,6 +13,8 @@
 // Header-only so it can be unit-tested / previewed outside the engine.
 
 #include <vector>
+#include <thread>
+#include <functional>
 #include <cmath>
 #include <algorithm>
 #include <functional>
@@ -30,47 +32,81 @@ inline void RunThermalErosion(std::vector<float>& heights, int res, float cellSi
 	float threshold[8];
 	for (int k = 0; k < 8; k++) threshold[k] = tanTalus * cellSize * dist[k];
 
-	std::vector<float> delta(heights.size());
+	// Two passes, each parallel over rows (same result as moving material cell by cell into a
+	// delta buffer, without threads writing each other's cells):
+	//  1. every cell decides what it sends to each of its 8 neighbours
+	//  2. every cell adds what its neighbours sent it and removes what it sent
+	std::vector<float> sent(heights.size() * 8);
+	std::vector<float> lost(heights.size());
+	const unsigned threads = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+	auto parallelRows = [&](const std::function<void(int, int)>& rows) {
+		if (threads <= 1 || res < 64) { rows(0, res); return; }
+		std::vector<std::thread> pool;
+		int per = (res + (int)threads - 1) / (int)threads;
+		for (unsigned t = 0; t < threads; t++) {
+			int z0 = (int)t * per, z1 = std::min(res, z0 + per);
+			if (z0 < z1) pool.emplace_back(rows, z0, z1);
+		}
+		for (auto& th : pool) th.join();
+	};
 	for (int it = 0; it < iterations; it++)
 	{
 		if (progress && (it % 8 == 0)) progress((float)it / (float)iterations);
-		std::fill(delta.begin(), delta.end(), 0.0f);
 
-		for (int z = 0; z < res; z++)
-		{
-			for (int x = 0; x < res; x++)
+		parallelRows([&](int z0, int z1) {
+			for (int z = z0; z < z1; z++)
 			{
-				int i = z * res + x;
-				float hc = heights[i];
-				float excess[8];
-				float excessSum = 0.0f, excessMax = 0.0f;
-				for (int k = 0; k < 8; k++)
+				for (int x = 0; x < res; x++)
 				{
-					int nx = x + offX[k], nz = z + offZ[k];
-					excess[k] = 0.0f;
-					if (nx < 0 || nx >= res || nz < 0 || nz >= res) continue;
-					float e = hc - heights[nz * res + nx] - threshold[k];
-					if (e > 0.0f) {
-						excess[k] = e;
-						excessSum += e;
-						excessMax = std::max(excessMax, e);
+					int i = z * res + x;
+					float* out = &sent[(size_t)i * 8];
+					float hc = heights[i];
+					float excess[8];
+					float excessSum = 0.0f, excessMax = 0.0f;
+					for (int k = 0; k < 8; k++)
+					{
+						int nx = x + offX[k], nz = z + offZ[k];
+						excess[k] = 0.0f;
+						out[k] = 0.0f;
+						if (nx < 0 || nx >= res || nz < 0 || nz >= res) continue;
+						float e = hc - heights[nz * res + nx] - threshold[k];
+						if (e > 0.0f) {
+							excess[k] = e;
+							excessSum += e;
+							excessMax = std::max(excessMax, e);
+						}
 					}
-				}
-				if (excessSum <= 0.0f) continue;
+					lost[i] = 0.0f;
+					if (excessSum <= 0.0f) continue;
 
-				// Move half of the largest excess (never overshoots below the talus slope),
-				// shared between the unstable neighbours in proportion to their excess.
-				float move = excessMax * 0.5f;
-				delta[i] -= move;
-				for (int k = 0; k < 8; k++)
-				{
-					if (excess[k] > 0.0f)
-						delta[(z + offZ[k]) * res + (x + offX[k])] += move * excess[k] / excessSum;
+					// Move half of the largest excess (never overshoots below the talus slope),
+					// shared between the unstable neighbours in proportion to their excess.
+					float move = excessMax * 0.5f;
+					lost[i] = move;
+					for (int k = 0; k < 8; k++)
+						if (excess[k] > 0.0f) out[k] = move * excess[k] / excessSum;
 				}
 			}
-		}
+		});
 
-		for (size_t i = 0; i < heights.size(); i++) heights[i] += delta[i];
+		parallelRows([&](int z0, int z1) {
+			for (int z = z0; z < z1; z++)
+			{
+				for (int x = 0; x < res; x++)
+				{
+					int i = z * res + x;
+					float gained = 0.0f;
+					// Neighbour (x - offX[k], z - offZ[k]) sent toward direction k reaches this cell
+					for (int k = 0; k < 8; k++)
+					{
+						int sx = x - offX[k], sz = z - offZ[k];
+						if (sx < 0 || sx >= res || sz < 0 || sz >= res) continue;
+						gained += sent[((size_t)sz * res + sx) * 8 + k];
+					}
+					heights[i] += gained - lost[i];
+				}
+			}
+		});
 	}
 	if (progress) progress(1.0f);
 }

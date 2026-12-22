@@ -1,9 +1,11 @@
 #include "Rendering/CloudShadows.h"
+#include "Rendering/CloudVolume.h"
 #include "GraphicsSettings.h"
 
 #include <glm/gtc/type_ptr.hpp>
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 void CloudShadowMap::Init()
 {
@@ -20,6 +22,15 @@ void CloudShadowMap::Init()
 	glGenFramebuffers(1, &fbo);
 	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+	glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+	glGenTextures(1, &sunTexture);
+	glBindTexture(GL_TEXTURE_2D, sunTexture);
+	glTexStorage2D(GL_TEXTURE_2D, 1, GL_R32F, 1, 1);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	glGenFramebuffers(1, &sunFbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, sunFbo);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, sunTexture, 0);
 	glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
 	// Header + the map's bytes (std140: the uvec4 array right after the two vec4)
@@ -40,7 +51,7 @@ void CloudShadowMap::UploadHeader(const Block& block)
 }
 
 void CloudShadowMap::Update(const glm::vec3& cameraPos, const glm::vec3& toSun, const GraphicsSettings& gs,
-	GLuint shapeNoise, GLuint detailNoise, float time, const std::function<void()>& renderQuad)
+	const CloudVolume& clouds, float time, const std::function<void()>& renderQuad)
 {
 	// Full shadows until the sun is a few degrees above the horizon (a sunset still has them)
 	float strength = gs.cloudShadowStrength * glm::smoothstep(0.0f, 0.06f, toSun.y);
@@ -67,23 +78,17 @@ void CloudShadowMap::Update(const glm::vec3& cameraPos, const glm::vec3& toSun, 
 	glViewport(0, 0, SIZE / 2, SIZE);
 	shader.UseShader();
 	GLuint id = shader.GetShaderID();
-	glUniform1f(glGetUniformLocation(id, "time"), time);
-	glUniform1f(glGetUniformLocation(id, "cloudsDensity"), gs.cloudsDensity);
-	glUniform1f(glGetUniformLocation(id, "cloudsLayer"), gs.cloudsLayer);
-	glUniform1f(glGetUniformLocation(id, "cloudsSpeed"), gs.cloudsSpeed);
-	glUniform1f(glGetUniformLocation(id, "cloudsSharpness"), gs.cloudsSharpness);
+	clouds.Bind(id, gs, time);
 	glUniform3fv(glGetUniformLocation(id, "sunDir"), 1, glm::value_ptr(toSun));
 	glUniform2fv(glGetUniformLocation(id, "areaOrigin"), 1, glm::value_ptr(origin));
 	glUniform1f(glGetUniformLocation(id, "areaSize"), AREA);
 	glUniform1f(glGetUniformLocation(id, "mapSize"), (float)SIZE);
-	glActiveTexture(GL_TEXTURE0 + 40);
-	glBindTexture(GL_TEXTURE_3D, shapeNoise);
-	glUniform1i(glGetUniformLocation(id, "cloudShapeNoise"), 40);
-	glActiveTexture(GL_TEXTURE0 + 41);
-	glBindTexture(GL_TEXTURE_3D, detailNoise);
-	glUniform1i(glGetUniformLocation(id, "cloudDetailNoise"), 41);
-	glActiveTexture(GL_TEXTURE0);
+	glUniform3fv(glGetUniformLocation(id, "eye"), 1, glm::value_ptr(cameraPos));
+	glUniform1i(glGetUniformLocation(id, "sunOnly"), 0);
 	renderQuad();
+
+	const float sy = std::max(toSun.y, 0.01f);
+	UploadHeader(Block{ glm::vec4(origin, AREA, 1.0f), glm::vec4(toSun.x / sy, toSun.z / sy, strength, 1.0f) });
 
 	// Into the uniform block, GPU to GPU (a pixel pack buffer: no stall, no CPU copy)
 	GLint oldPack = 4;
@@ -91,6 +96,13 @@ void CloudShadowMap::Update(const glm::vec3& cameraPos, const glm::vec3& toSun, 
 	glPixelStorei(GL_PACK_ALIGNMENT, 1);
 	glBindBuffer(GL_PIXEL_PACK_BUFFER, ubo);
 	glReadPixels(0, 0, SIZE / 2, SIZE, GL_RED, GL_UNSIGNED_BYTE, (void*)sizeof(Block));
+
+	// The sun's disc seen from the camera, into the header the same way
+	glBindFramebuffer(GL_FRAMEBUFFER, sunFbo);
+	glViewport(0, 0, 1, 1);
+	glUniform1i(glGetUniformLocation(id, "sunOnly"), 1);
+	renderQuad();
+	glReadPixels(0, 0, 1, 1, GL_RED, GL_FLOAT, (void*)(offsetof(Block, sun) + 3 * sizeof(float)));
 	glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
 	glPixelStorei(GL_PACK_ALIGNMENT, oldPack);
 
@@ -98,16 +110,15 @@ void CloudShadowMap::Update(const glm::vec3& cameraPos, const glm::vec3& toSun, 
 	glViewport(oldViewport[0], oldViewport[1], oldViewport[2], oldViewport[3]);
 	if (depth) glEnable(GL_DEPTH_TEST);
 	if (blend) glEnable(GL_BLEND);
-
-	float sy = std::max(toSun.y, 0.01f);
-	UploadHeader(Block{ glm::vec4(origin, AREA, 1.0f), glm::vec4(toSun.x / sy, toSun.z / sy, strength, 0.0f) });
 }
 
 void CloudShadowMap::Shutdown()
 {
 	if (fbo) glDeleteFramebuffers(1, &fbo);
 	if (texture) glDeleteTextures(1, &texture);
+	if (sunFbo) glDeleteFramebuffers(1, &sunFbo);
+	if (sunTexture) glDeleteTextures(1, &sunTexture);
 	if (ubo) glDeleteBuffers(1, &ubo);
-	fbo = texture = ubo = 0;
+	fbo = texture = ubo = sunFbo = sunTexture = 0;
 	active = false;
 }

@@ -7,8 +7,12 @@
 #include <sol/sol.hpp>
 #include <string>
 #include <unordered_map>
+#include <vector>
+#include <glm/glm.hpp>
 
 class Material;
+class SceneManager;
+class GameObject;
 
 /**
  * @class ScriptEngine
@@ -68,6 +72,17 @@ public:
     void BeginFrame(float deltaTime);
     void ResetClock();
 
+    // Camera seen by scripts (Camera.position / Camera.forward): the view being rendered
+    void SetCamera(const glm::vec3& position, const glm::vec3& forward);
+
+    // Scene changes scripts ask for while the engine iterates the objects: applied here, after
+    // the components updated (Scene.Destroy, Terrain chunk spawns)
+    void FlushDeferred(SceneManager& scene);
+    void QueueSpawn(GameObject* obj) { m_PendingSpawns.push_back(obj); }
+    void QueueDestroy(GameObject* obj) { m_PendingDestroys.push_back(obj); }
+    // Leaving Play mode: removes what scripts spawned
+    void CleanupPlaySpawns(SceneManager& scene);
+
 private:
     ScriptEngine() = default;
     ~ScriptEngine() = default;
@@ -81,6 +96,7 @@ private:
     void RegisterSceneApi();    // Scene, Assets, Script, Time, Math tables
     void RegisterInput();
     void RegisterLights();
+    void RegisterProcedural(); // Terrain chunks, Graph parameters, Camera
     void DocumentStandardLibrary();
 
     // Delete copy and move semantics
@@ -93,6 +109,12 @@ private:
     // Declared after 'lua': destroyed first, while the Lua state still exists
     std::unordered_map<std::string, sol::environment> m_Modules;
     std::unordered_map<std::string, Material*> m_MaterialCache;
+    std::vector<GameObject*> m_PendingSpawns;
+    std::vector<GameObject*> m_PendingDestroys;
+    std::vector<GameObject*> m_PlaySpawned;
     double m_ScriptTime = 0.0;
     long long m_FrameCount = 0;
+    // Input.WasKeyPressed: keys asked about, their state this frame and the one before
+    struct KeyState { bool down = false, wasDown = false; };
+    std::unordered_map<int, KeyState> m_WatchedKeys;
 };

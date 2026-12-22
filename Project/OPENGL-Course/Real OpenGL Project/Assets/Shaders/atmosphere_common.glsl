@@ -29,7 +29,9 @@ uniform float mieExtinction;
 uniform float mieScaleHeight;      ///< 1200 m: haze stays low
 uniform float mieG;                ///< 0.8: strongly forward
 uniform vec3 ozoneAbsorption;      ///< Per metre at the layer's peak (0.65, 1.88, 0.085) e-6
-uniform vec3 groundAlbedo;
+uniform vec3 groundAlbedo;          ///< The planet's average (with its clouds and snow), for light scattered many times
+uniform float landHaze;             ///< Times the distances of that land count in the haze (the aerial perspective's scale)
+uniform vec3 groundSeen;            ///< Of the land beyond the map: what lies below the horizon
 uniform vec3 sunIlluminance;       ///< The sun's colour and strength above the atmosphere
 uniform float sunAngularRadius;    ///< Radians (0.0047: the real sun)
 
@@ -107,6 +109,17 @@ vec3 AtmoTransmittance(float r, float mu)
     return texture(transmittanceLUT, AtmoTransmittanceUV(r, mu)).rgb;
 }
 
+// Where the moon stands for a sun direction: on the other side of the sky, a little aside (so its
+// phase shows) and never too low
+vec3 AtmoMoonDirection(vec3 toSun)
+{
+    const float A = 0.55;
+    vec2 m = -vec2(toSun.x * cos(A) - toSun.z * sin(A), toSun.x * sin(A) + toSun.z * cos(A));
+    m /= max(length(m), 1e-3);
+    float elevation = clamp(0.25 - asin(clamp(toSun.y, -1.0, 1.0)), 0.3, 1.0);
+    return normalize(vec3(m.x * cos(elevation), sin(elevation), m.y * cos(elevation)));
+}
+
 // The sun's light reaching a point, with the planet's shadow softened over the sun's disc
 vec3 AtmoSunlight(float r, float muSun)
 {
@@ -160,13 +173,42 @@ void AtmoIntegrate(vec3 start, vec3 dir, float len, vec3 toSun, int steps, float
     }
 }
 
+// Radiance of the sky in a direction, marched to the top of the air or to the ground. The land beyond
+// the map is lit by the sun and by the sky over it, so it stays a haze-blue plain, not brown mud
+vec3 AtmoSkyMarch(vec3 dir, vec3 camPos, vec3 toSun, int steps)
+{
+    vec3 cam = vec3(0.0, max(camPos.y, 1.0), 0.0);
+    float r = AtmoRadius(cam), mu = dir.y;
+    float disc = r * r * (mu * mu - 1.0) + ATMO_BOTTOM * ATMO_BOTTOM;
+    bool hitsGround = mu < 0.0 && disc >= 0.0;
+    float len = max(AtmoRaySphere(r, mu, hitsGround ? ATMO_BOTTOM : ATMO_TOP), 0.0);
+    vec3 L, T;
+    // The map's own distances count many times in the haze (a small map, a vast view): so do the
+    // land's beyond it, up to the air there is before the horizon. The two meet without a line
+    float horizonLen = sqrt(max(r * r - ATMO_BOTTOM * ATMO_BOTTOM, 0.0));
+    float density = gAtmoDensityScale;
+    if (hitsGround) gAtmoDensityScale = clamp(horizonLen / max(len, 1.0), 1.0, max(landHaze, 1.0));
+    AtmoIntegrate(cam, dir, len, toSun, steps, 0.3, L, T);
+    gAtmoDensityScale = density;
+    if (hitsGround) {
+        vec3 p = cam + dir * len;
+        float muSun = dot(AtmoUp(p), toSun);
+        // The sky's light on the ground: half of what the air above takes from the sun's beam comes
+        // down as blue light, the rest of it scattered many times
+        vec3 air = vec3(1.0) - exp(-rayleighScattering * rayleighScaleHeight / max(muSun, 0.15));
+        vec3 sky = air * 0.5 * smoothstep(-0.1, 0.1, muSun) * max(muSun, 0.05) + ATMO_PI * AtmoMultiScatter(ATMO_BOTTOM + 1.0, muSun);
+        L += T * (AtmoSunlight(ATMO_BOTTOM + 1.0, muSun) * max(muSun, 0.0) + sky) * groundSeen / ATMO_PI;
+    }
+    return L;
+}
+
 // Sky view LUT: azimuth around the sun x elevation, the horizon at the middle row with more rows
 // near it (Hillaire's non-linear mapping)
 vec2 AtmoSkyViewUV(vec3 dir, vec3 up, vec3 toSun, float r)
 {
-    float horizon = acos(clamp(sqrt(max(r * r - ATMO_BOTTOM * ATMO_BOTTOM, 0.0)) / r, -1.0, 1.0)); // Below 90 deg from zenith
+    float horizon = acos(clamp(sqrt(max(r * r - ATMO_BOTTOM * ATMO_BOTTOM, 0.0)) / r, -1.0, 1.0)); // Up from straight down
     float zenithAngle = acos(clamp(dot(dir, up), -1.0, 1.0));
-    float horizonAngle = 0.5 * ATMO_PI + horizon; // Zenith angle of the ground's horizon
+    float horizonAngle = ATMO_PI - horizon; // Zenith angle of the ground's horizon: 90 degrees and a little
     float v;
     if (zenithAngle < horizonAngle) {
         float x = 1.0 - zenithAngle / horizonAngle;
@@ -181,6 +223,8 @@ vec2 AtmoSkyViewUV(vec3 dir, vec3 up, vec3 toSun, float r)
     if (dot(dirH, dirH) > 1e-8 && dot(sunH, sunH) > 1e-8)
         az = acos(clamp(dot(normalize(dirH), normalize(sunH)), -1.0, 1.0));
     float u = sqrt(az / ATMO_PI); // More columns toward the sun
+    // The sky's last row and the ground's first never blend
+    v = zenithAngle < horizonAngle ? min(v, 0.5 - 0.5 / 108.0) : max(v, 0.5 + 0.5 / 108.0);
     return vec2(u, v);
 }
 

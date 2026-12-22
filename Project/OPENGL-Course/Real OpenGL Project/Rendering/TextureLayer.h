@@ -32,6 +32,10 @@ struct TextureLayer {
 
 	bool invert = false;              // Invert the computed blend mask
 
+	// Hides the texture's repetition on large ground (shader.frag, LayerUVShift): patches of it are
+	// taken from other places of the texture. Not for bricks and other patterns that must line up
+	bool breakRepetition = true;
+
 	// For serialization
 	std::string texturePath;
 	std::string normalMapPath;

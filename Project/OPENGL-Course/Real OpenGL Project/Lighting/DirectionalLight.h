@@ -20,7 +20,11 @@ public:
 
 	// Cascaded Shadow Map methods
 	// splitLambda blends the split distances: 0 = even, 1 = logarithmic (sharper near the camera)
-	void CalculateCascadedLightMatrices(const glm::mat4& view, const glm::mat4& projection, float near, float far, int cascadeCount = 4, float splitLambda = 0.75f);
+	void CalculateCascadedLightMatrices(const glm::mat4& view, const glm::mat4& projection, float near, float far, int cascadeCount = 4, float splitLambda = 0.75f, bool spreadUpdates = false);
+	// spreadUpdates: the cascades past the first are fitted with some room and rendered in turns, the
+	// second every other frame, the further ones every fourth, or at once when the view leaves the
+	// room they had or the sun moves. Whether this frame has to render cascade i
+	bool CascadeNeedsRender(int i) const { return i < 0 || i >= 4 || heldCascades[i].render; }
 	const std::vector<glm::mat4>& GetCascadedLightMatrices() const { return cascadedLightMatrices; }
 	const std::vector<float>& GetCascadeSplitDistances() const { return cascadeSplitDistances; }
 	const std::vector<float>& GetCascadeTexelSizes() const { return cascadeTexelSizes; }   // World size of one shadow texel
@@ -53,6 +57,14 @@ private:
 	std::vector<float> cascadeSplitDistances;
 	std::vector<float> cascadeTexelSizes;
 	std::vector<float> cascadeDepthRanges;
+	struct HeldCascade {
+		glm::mat4 matrix = glm::mat4(1.0f);
+		glm::vec3 center = glm::vec3(0.0f), lightDir = glm::vec3(0.0f);
+		float radius = 0.0f, resolution = 0.0f;	// radius 0: never rendered
+		bool render = true;
+	};
+	HeldCascade heldCascades[4];
+	unsigned int cascadeFrame = 0;
 };
 
 

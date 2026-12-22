@@ -20,6 +20,8 @@
 #include <cmath>
 #include <algorithm>
 #include <functional>
+#include <thread>
+#include <atomic>
 
 struct DropletErosionParams
 {
@@ -110,12 +112,10 @@ inline void RunDropletErosion(std::vector<float>& heights, int res, const Drople
 	// rim between the eroded interior and the untouched edge cells.
 	const float edgeFadeCells = p.edgeFadeCells;
 
-	for (int drop = 0; drop < p.numDroplets; drop++)
+	// One droplet from (posX, posZ) to the end of its life: reads and writes the map within
+	// maxLifetime + brush radius + 1 cells of where it started
+	auto simulate = [&](float posX, float posZ)
 	{
-		if (progress && drop % progressEvery == 0) progress((float)drop / (float)p.numDroplets);
-
-		float posX = randPos(rng);
-		float posZ = randPos(rng);
 		float dirX = 0.0f, dirZ = 0.0f;
 		float speed = p.initialSpeed;
 		float water = p.initialWater;
@@ -207,6 +207,81 @@ inline void RunDropletErosion(std::vector<float>& heights, int res, const Drople
 		// Sediment still carried when the lifetime ends is discarded on purpose (as in Beyer /
 		// Lague): it stands for material rivers transport away. Dropping it where droplets die
 		// fills every gully back up with speckled deposits.
+	};
+
+	// --- Parallel, deterministic: a 2 x 2 checkerboard of tiles at least twice a droplet's reach.
+	// Tiles of one colour can't touch each other's cells, so they run at the same time; the
+	// colours run one after the other, over several rounds so later droplets flow into what
+	// earlier ones carved anywhere. Each tile has its own random stream: same seed, same terrain,
+	// whatever the thread count.
+	const int reach = std::max(1, p.maxLifetime) + radius + 2;
+	const int tileSize = std::max(2 * reach, 16);
+	const int span = res - 1;
+	const int tiles = (span + tileSize - 1) / tileSize;
+	unsigned hw = std::max(1u, std::thread::hardware_concurrency());
+	if (tiles < 4 || hw < 2)
+	{
+		// Small map: the classic sequential run
+		for (int drop = 0; drop < p.numDroplets; drop++)
+		{
+			if (progress && drop % progressEvery == 0) progress((float)drop / (float)p.numDroplets);
+			float posX = randPos(rng);
+			float posZ = randPos(rng);
+			simulate(posX, posZ);
+		}
+	}
+	else
+	{
+		// The tile grid moves by a seeded random offset every round: with a fixed grid each
+		// round ran a tile's whole share of droplets before its neighbour's, and the borders,
+		// always in the same place, showed as straight lines across the terrain
+		const int rounds = 16;
+		const double cellsTotal = (double)span * (double)span;
+		const int passes = rounds * 4;
+		int passIndex = 0;
+		std::mt19937 offsetRng((unsigned)(p.seed * 2246822519u) ^ 0x9E3779B9u);
+		std::uniform_int_distribution<int> randOffset(0, tileSize - 1);
+		for (int round = 0; round < rounds; round++)
+		{
+			const int ox = randOffset(offsetRng), oz = randOffset(offsetRng);
+			const int tilesO = (span + tileSize - 1) / tileSize + 1;	// One more: the grid is shifted
+			for (int color = 0; color < 4; color++, passIndex++)
+			{
+				if (progress) progress((float)passIndex / (float)passes);
+				std::vector<std::pair<int, int>> work;
+				for (int tz = color / 2; tz < tilesO; tz += 2)
+					for (int tx = color % 2; tx < tilesO; tx += 2)
+						work.push_back({ tx, tz });
+				std::atomic<int> next{ 0 };
+				auto worker = [&]() {
+					while (true)
+					{
+						int w = next.fetch_add(1);
+						if (w >= (int)work.size()) break;
+						int tx = work[w].first, tz = work[w].second;
+						float x0 = (float)std::max(tx * tileSize - ox, 0), z0 = (float)std::max(tz * tileSize - oz, 0);
+						float x1 = std::min((float)((tx + 1) * tileSize - ox), (float)span - 1e-3f);
+						float z1 = std::min((float)((tz + 1) * tileSize - oz), (float)span - 1e-3f);
+						if (x1 <= x0 || z1 <= z0) continue;
+						double area = (double)(x1 - x0) * (double)(z1 - z0);
+						int count = (int)std::llround((double)p.numDroplets / rounds * area / cellsTotal);
+						std::mt19937 tileRng((unsigned)(p.seed * 2654435761u) ^ (unsigned)(round * 73856093) ^ (unsigned)((tz * tilesO + tx) * 19349663));
+						std::uniform_real_distribution<float> rx(x0, x1), rz(z0, z1);
+						for (int d = 0; d < count; d++)
+						{
+							float px = rx(tileRng);
+							float pz = rz(tileRng);
+							simulate(px, pz);
+						}
+					}
+				};
+				unsigned threads = std::min<unsigned>(hw, (unsigned)work.size());
+				std::vector<std::thread> pool;
+				for (unsigned t = 1; t < threads; t++) pool.emplace_back(worker);
+				worker();
+				for (auto& th : pool) th.join();
+			}
+		}
 	}
 
 	if (progress) progress(1.0f);

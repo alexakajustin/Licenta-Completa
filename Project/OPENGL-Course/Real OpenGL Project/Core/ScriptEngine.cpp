@@ -14,8 +14,11 @@
 #include "Scene/CapsuleCollider.h"
 #include "Scene/MeshCollider.h"
 #include "Scene/Player.h"
+#include "Scene/AudioSource.h"
 #include "Scene/LuaScriptComponent.h"
 #include "Scene/SceneManager.h"
+#include "Simulation/PhysicsSystem.h"
+#include "Core/AudioSystem.h"
 #include "Core/Transform.h"
 #include "Core/ResourceHandle.h"
 #include "Core/ServiceLocator.h"
@@ -26,6 +29,8 @@
 #include "Nodes/NodeGraph.h"
 #include "Nodes/NodeAssets.h"
 #include "Lighting/LightObject.h"
+#include "Procedural/TerrainChunks.h"
+#include "Procedural/ChunkWorld.h"
 #include <GLFW/glfw3.h>
 
 using ScriptApi::Kind;
@@ -68,6 +73,7 @@ namespace
         };
         if (have == want || strip(have) == strip(want)) return true;
         if (dynamic_cast<LuaScriptComponent*>(c) && (want == "script" || want == "luascript")) return true;
+        if (dynamic_cast<AudioSource*>(c) && (want == "audio" || want == "audiosource")) return true;
         return false;
     }
 
@@ -80,6 +86,7 @@ namespace
         if (auto* p = dynamic_cast<CapsuleCollider*>(c)) return sol::make_object(lua, p);
         if (auto* p = dynamic_cast<MeshCollider*>(c)) return sol::make_object(lua, p);
         if (auto* p = dynamic_cast<Player*>(c)) return sol::make_object(lua, p);
+        if (auto* p = dynamic_cast<AudioSource*>(c)) return sol::make_object(lua, p);
         if (auto* p = dynamic_cast<LuaScriptComponent*>(c)) return sol::make_object(lua, p);
         return sol::make_object(lua, c);
     }
@@ -339,6 +346,10 @@ void ScriptEngine::RegisterGameObject()
         .Method("GetCapsuleCollider", [](GameObject& go) -> CapsuleCollider* { return go.GetComponent<CapsuleCollider>(); }, "()", "CapsuleCollider", "The CapsuleCollider component, or nil.")
         .Method("AddMeshCollider", [](GameObject& go) -> MeshCollider* { return go.AddComponent<MeshCollider>(); }, "()", "MeshCollider", "Adds a MeshCollider component.")
         .Method("GetMeshCollider", [](GameObject& go) -> MeshCollider* { return go.GetComponent<MeshCollider>(); }, "()", "MeshCollider", "The MeshCollider component, or nil.")
+        .Method("AddAudioSource", [](GameObject& go, sol::optional<std::string> clip) -> AudioSource* {
+                return go.AddComponent<AudioSource>(clip.value_or(std::string()));
+            }, "(clipPath?: string)", "AudioSource", "Adds a 2D/3D AudioSource component.")
+        .Method("GetAudioSource", [](GameObject& go) -> AudioSource* { return go.GetComponent<AudioSource>(); }, "()", "AudioSource", "The AudioSource component, or nil.")
         .Method("GetPlayer", [](GameObject& go) -> Player* { return go.GetComponent<Player>(); }, "()", "Player", "The Player component, or nil.");
 }
 
@@ -364,6 +375,8 @@ void ScriptEngine::RegisterPhysics()
         .Property("friction", &RigidBody::GetFriction, &RigidBody::SetFriction, "number", "Surface friction.")
         .Property("restitution", &RigidBody::GetRestitution, &RigidBody::SetRestitution, "number", "Bounciness (0..1).")
         .Property("lockRotation", &RigidBody::GetLockRotation, &RigidBody::SetLockRotation, "boolean", "Prevents the body from rotating.")
+        .Property("velocity", &RigidBody::GetLinearVelocity, &RigidBody::SetLinearVelocity, "vec3", "Linear velocity (m/s).")
+        .ReadOnly("isTrigger", &RigidBody::IsSensor, "boolean", "True when backed by a trigger collider (sensor).")
         .Method("SetType", &RigidBody::SetType, "(type: BodyType)", "", "Static / Kinematic / Dynamic.")
         .Method("GetType", &RigidBody::GetType, "()", "BodyType", "Current body type.")
         .Method("SetMass", &RigidBody::SetMass, "(mass: number)", "", "Sets the mass.")
@@ -371,6 +384,7 @@ void ScriptEngine::RegisterPhysics()
         .Method("SetFriction", &RigidBody::SetFriction, "(friction: number)", "", "Sets the friction.")
         .Method("SetRestitution", &RigidBody::SetRestitution, "(restitution: number)", "", "Sets the bounciness.")
         .Method("SetLinearVelocity", &RigidBody::SetLinearVelocity, "(velocity: vec3)", "", "Sets the velocity (m/s).")
+        .Method("GetLinearVelocity", &RigidBody::GetLinearVelocity, "()", "vec3", "Current linear velocity (m/s).")
         .Method("SetLockRotation", &RigidBody::SetLockRotation, "(lock: boolean)", "", "Locks / unlocks rotation.")
         .Method("AddForce", &RigidBody::AddForce, "(force: vec3)", "", "Applies a continuous force (N) this step.")
         .Method("AddImpulse", &RigidBody::AddImpulse, "(impulse: vec3)", "", "Applies an instant impulse.");
@@ -385,7 +399,8 @@ void ScriptEngine::RegisterPhysics()
     ScriptApi::Class<CapsuleCollider>(cap, reg.AddType("CapsuleCollider", "Capsule-shaped collision volume (characters).", "Component"))
         .Field("height", &CapsuleCollider::height, "number", "Total height.")
         .Field("radius", &CapsuleCollider::radius, "number", "Radius.")
-        .Field("offset", &CapsuleCollider::offset, "vec3", "Offset from the object's origin.");
+        .Field("offset", &CapsuleCollider::offset, "vec3", "Offset from the object's origin.")
+        .Field("isTrigger", &CapsuleCollider::isTrigger, "boolean", "Detects overlaps without blocking.");
 
     auto mesh = lua.new_usertype<MeshCollider>("MeshCollider", sol::no_constructor, sol::base_classes, sol::bases<Component>());
     ScriptApi::Class<MeshCollider>(mesh, reg.AddType("MeshCollider", "Collision using the object's mesh.", "Component"));
@@ -395,11 +410,32 @@ void ScriptEngine::RegisterPhysics()
         .Property("moveSpeed", &Player::GetMoveSpeed, &Player::SetMoveSpeed, "number", "Walk speed (m/s).")
         .Property("turnSpeed", &Player::GetTurnSpeed, &Player::SetTurnSpeed, "number", "Mouse look sensitivity.")
         .Property("eyeHeight", &Player::GetEyeHeight, &Player::SetEyeHeight, "number", "Camera height above the feet.")
+        .Property("radius", &Player::GetRadius, &Player::SetRadius, "number", "Capsule collision radius (m).")
         .Property("jumpForce", &Player::GetJumpForce, &Player::SetJumpForce, "number", "Jump impulse.")
         .Property("gravity", &Player::GetGravity, &Player::SetGravity, "number", "Gravity acceleration.")
+        .Property("stepHeight", &Player::GetStepHeight, &Player::SetStepHeight, "number", "Max stair step height (m).")
+        .Property("maxSlopeAngle", &Player::GetMaxSlopeAngle, &Player::SetMaxSlopeAngle, "number", "Max walkable slope angle (degrees).")
+        .Property("steepClimbHeight", &Player::GetSteepClimbHeight, &Player::SetSteepClimbHeight, "number", "Banks steeper than maxSlopeAngle are still climbed up to this height (m).")
+        .Property("sprintMultiplier", &Player::GetSprintMultiplier, &Player::SetSprintMultiplier, "number", "Speed with Shift, times moveSpeed.")
+        .Property("crouchMultiplier", &Player::GetCrouchMultiplier, &Player::SetCrouchMultiplier, "number", "Speed while crouched, times moveSpeed.")
+        .Property("crouchHeight", &Player::GetCrouchHeight, &Player::SetCrouchHeight, "number", "Height while crouched, of the standing height (0-1).")
+        .Property("accelerationTime", &Player::GetAccelerationTime, &Player::SetAccelerationTime, "number", "Seconds from standing still to moveSpeed.")
+        .Property("brakingTime", &Player::GetBrakingTime, &Player::SetBrakingTime, "number", "Seconds from moveSpeed to standing still.")
+        .Property("airControl", &Player::GetAirControl, &Player::SetAirControl, "number", "Steering in the air, of the one on the ground (0-1).")
+        .Property("cameraSmoothing", &Player::GetCameraSmoothing, &Player::SetCameraSmoothing, "number", "How much of steps, bumps and landings the camera soaks up (0-1).")
+        .Property("headBob", &Player::GetHeadBob, &Player::SetHeadBob, "number", "Head bob while walking (0: none).")
+        .Property("crouching", &Player::IsCrouching, &Player::SetCrouching, "boolean", "Crouched; standing up waits for headroom.")
+        .ReadOnly("sprinting", &Player::IsSprinting, "boolean", "Whether the player runs with Shift.")
+        .ReadOnly("sliding", &Player::IsSliding, "boolean", "On ground too steep to stand on.")
+        .ReadOnly("velocity", &Player::GetVelocity, "vec3", "What the player really moves at (m/s).")
         .ReadOnly("grounded", &Player::IsGrounded, "boolean", "Whether the player stands on something.")
+        .ReadOnly("groundNormal", &Player::GetGroundNormal, "vec3", "Surface normal under the player's feet.")
+        .ReadOnly("verticalVelocity", &Player::GetVerticalVelocity, "number", "Current vertical velocity (m/s).")
         .ReadOnly("yaw", &Player::GetYaw, "number", "Look yaw in degrees.")
-        .ReadOnly("pitch", &Player::GetPitch, "number", "Look pitch in degrees.");
+        .ReadOnly("pitch", &Player::GetPitch, "number", "Look pitch in degrees.")
+        .ReadOnly("forward", &Player::GetForward, "vec3", "Look direction (with pitch).")
+        .Property("controlsMovement", &Player::GetControlsMovement, &Player::SetControlsMovement, "boolean",
+            "False: the player only looks around and carries the camera, a script moves its body (fly, vehicle).");
 
     auto script = lua.new_usertype<LuaScriptComponent>("LuaScript", sol::no_constructor, sol::base_classes, sol::bases<Component>());
     ScriptApi::Class<LuaScriptComponent>(script, reg.AddType("LuaScript", "A Lua script attached to a GameObject.", "Component"))
@@ -410,6 +446,104 @@ void ScriptEngine::RegisterPhysics()
                 return c.IsRunning() ? sol::make_object(s, c.GetEnvironment()) : sol::make_object(s, sol::lua_nil);
             }, "table", "The script's functions and variables (nil before Play mode).")
         .Method("Reload", &LuaScriptComponent::ReloadScript, "()", "", "Re-runs the script file and calls its Start().");
+
+    // --- RaycastHit
+    auto hitUt = lua.new_usertype<RaycastHit>("RaycastHit", sol::no_constructor);
+    ScriptApi::Class<RaycastHit>(hitUt, reg.AddType("RaycastHit", "Hit details returned by Physics.Raycast / SphereCast and OnCollisionEnter / Stay."))
+        .ReadOnly("object", &RaycastHit::GetObject, "GameObject", "The GameObject that was hit (nil if destroyed).")
+        .ReadOnly("point", [](const RaycastHit& h) { return h.point; }, "vec3", "World-space contact point.")
+        .ReadOnly("normal", [](const RaycastHit& h) { return h.normal; }, "vec3", "World-space surface normal pointing outwards from the hit surface.")
+        .ReadOnly("distance", [](const RaycastHit& h) { return h.distance; }, "number", "Distance from the cast origin (or penetration depth in collisions).")
+        .ReadOnly("fraction", [](const RaycastHit& h) { return h.fraction; }, "number", "Normalized distance along the cast [0..1].")
+        .ReadOnly("isTrigger", [](const RaycastHit& h) { return h.isTrigger; }, "boolean", "Whether the hit collider is a trigger sensor.");
+
+    // --- Physics query table
+    ScriptApi::Table(lua, "Physics", "Raycasts, shape casts, sphere overlaps and physics world settings.")
+        .Function("Raycast", [](const glm::vec3& origin, const glm::vec3& direction,
+                                sol::optional<float> maxDistance, sol::optional<GameObject*> ignore,
+                                sol::optional<bool> includeTriggers, sol::this_state s) -> sol::object {
+                RaycastHit hit;
+                if (PhysicsSystem::GetInstance().Raycast(origin, direction, maxDistance.value_or(1000.0f), hit,
+                                                         ignore.value_or(nullptr), includeTriggers.value_or(false))) {
+                    return sol::make_object(s, hit);
+                }
+                return sol::make_object(s, sol::lua_nil);
+            }, "(origin: vec3, direction: vec3, maxDistance?: number, ignore?: GameObject, includeTriggers?: boolean)", "RaycastHit",
+            "Casts a ray and returns the closest RaycastHit, or nil if nothing was hit.")
+        .Function("RaycastAll", [](const glm::vec3& origin, const glm::vec3& direction,
+                                   sol::optional<float> maxDistance, sol::optional<GameObject*> ignore,
+                                   sol::optional<bool> includeTriggers, sol::this_state s) {
+                sol::state_view lv(s);
+                sol::table t = lv.create_table();
+                auto hits = PhysicsSystem::GetInstance().RaycastAll(origin, direction, maxDistance.value_or(1000.0f),
+                                                                    ignore.value_or(nullptr), includeTriggers.value_or(false));
+                int i = 1;
+                for (const auto& h : hits) t[i++] = h;
+                return t;
+            }, "(origin: vec3, direction: vec3, maxDistance?: number, ignore?: GameObject, includeTriggers?: boolean)", "RaycastHit[]",
+            "Casts a ray and returns all hits sorted from closest to furthest.")
+        .Function("SphereCast", [](const glm::vec3& origin, float radius, const glm::vec3& direction,
+                                   sol::optional<float> maxDistance, sol::optional<GameObject*> ignore,
+                                   sol::optional<bool> includeTriggers, sol::this_state s) -> sol::object {
+                RaycastHit hit;
+                if (PhysicsSystem::GetInstance().SphereCast(origin, radius, direction, maxDistance.value_or(1000.0f), hit,
+                                                            ignore.value_or(nullptr), includeTriggers.value_or(false))) {
+                    return sol::make_object(s, hit);
+                }
+                return sol::make_object(s, sol::lua_nil);
+            }, "(origin: vec3, radius: number, direction: vec3, maxDistance?: number, ignore?: GameObject, includeTriggers?: boolean)", "RaycastHit",
+            "Sweeps a sphere along 'direction' and returns the closest RaycastHit, or nil.")
+        .Function("OverlapSphere", [](const glm::vec3& center, float radius,
+                                      sol::optional<GameObject*> ignore, sol::optional<bool> includeTriggers, sol::this_state s) {
+                sol::state_view lv(s);
+                sol::table t = lv.create_table();
+                auto objs = PhysicsSystem::GetInstance().OverlapSphere(center, radius, ignore.value_or(nullptr), includeTriggers.value_or(true));
+                int i = 1;
+                for (GameObject* go : objs) t[i++] = go;
+                return t;
+            }, "(center: vec3, radius: number, ignore?: GameObject, includeTriggers?: boolean)", "GameObject[]",
+            "All GameObjects whose colliders overlap the sphere.")
+        .Function("GetGravity", []() { return PhysicsSystem::GetInstance().GetGravity(); }, "()", "vec3", "World gravity vector (m/s^2).")
+        .Function("SetGravity", [](const glm::vec3& g) { PhysicsSystem::GetInstance().SetGravity(g); }, "(gravity: vec3)", "", "Sets the world gravity vector (m/s^2).")
+        .Function("GetFixedTimestep", []() { return PhysicsSystem::GetInstance().GetFixedTimestep(); }, "()", "number", "Fixed physics step duration in seconds (default 1/60).")
+        .Function("SetFixedTimestep", [](float dt) { PhysicsSystem::GetInstance().SetFixedTimestep(dt); }, "(dt: number)", "", "Sets the fixed physics step duration in seconds.");
+
+    // --- AudioSource component
+    auto audioSrc = lua.new_usertype<AudioSource>("AudioSource", sol::no_constructor, sol::base_classes, sol::bases<Component>());
+    ScriptApi::Class<AudioSource>(audioSrc, reg.AddType("AudioSource", "Plays 2D or 3D spatialized sound from a GameObject.", "Component"))
+        .Property("clip", &AudioSource::GetClipPath, &AudioSource::SetClipPath, "string", "Audio file path (.wav, .mp3, .ogg, .flac).")
+        .Property("volume", &AudioSource::GetVolume, &AudioSource::SetVolume, "number", "Playback volume (1.0 = normal).")
+        .Property("pitch", &AudioSource::GetPitch, &AudioSource::SetPitch, "number", "Playback pitch / speed multiplier (1.0 = normal).")
+        .Property("minDistance", &AudioSource::GetMinDistance, &AudioSource::SetMinDistance, "number", "3D distance within which volume stays at maximum.")
+        .Property("maxDistance", &AudioSource::GetMaxDistance, &AudioSource::SetMaxDistance, "number", "3D distance beyond which attenuation stops.")
+        .Property("spatial", &AudioSource::IsSpatial, &AudioSource::SetSpatial, "boolean", "True for 3D positional sound, false for 2D.")
+        .Property("loop", &AudioSource::IsLooping, &AudioSource::SetLooping, "boolean", "Whether playback repeats continuously.")
+        .Property("playOnStart", &AudioSource::GetPlayOnStart, &AudioSource::SetPlayOnStart, "boolean", "Whether the clip starts automatically in Play mode.")
+        .ReadOnly("isPlaying", &AudioSource::IsPlaying, "boolean", "Whether the voice is currently playing.")
+        .ReadOnly("duration", &AudioSource::GetDuration, "number", "Length of the clip in seconds.")
+        .Method("Play", &AudioSource::Play, "()", "boolean", "Starts playback from the beginning.")
+        .Method("Stop", &AudioSource::Stop, "()", "", "Stops playback and rewinds.")
+        .Method("Pause", &AudioSource::Pause, "()", "", "Pauses playback at the current position.")
+        .Method("Resume", &AudioSource::Resume, "()", "", "Resumes a paused voice.")
+        .Method("IsPlaying", &AudioSource::IsPlaying, "()", "boolean", "Whether the voice is currently playing.")
+        .Method("PlayOneShot", [](AudioSource& src, sol::optional<std::string> path, sol::optional<float> vol) {
+                return src.PlayOneShot(path.value_or(std::string()), vol.value_or(1.0f));
+            }, "(clipPath?: string, volumeScale?: number)", "boolean", "Fires an overlapping one-shot sound from this source's position.");
+
+    // --- Global Audio table
+    ScriptApi::Table(lua, "Audio", "2D and 3D spatial sound playback powered by miniaudio.")
+        .Function("Play", [](const std::string& path, sol::optional<float> volume, sol::optional<float> pitch) {
+                return AudioSystem::GetInstance().PlayOneShot(path, volume.value_or(1.0f), pitch.value_or(1.0f));
+            }, "(path: string, volume?: number, pitch?: number)", "boolean", "Plays a 2D one-shot sound file.")
+        .Function("PlayAt", [](const std::string& path, const glm::vec3& pos, sol::optional<float> volume,
+                               sol::optional<float> minDist, sol::optional<float> maxDist, sol::optional<float> pitch) {
+                return AudioSystem::GetInstance().PlayOneShot3D(path, pos, volume.value_or(1.0f),
+                    minDist.value_or(1.0f), maxDist.value_or(50.0f), pitch.value_or(1.0f));
+            }, "(path: string, position: vec3, volume?: number, minDistance?: number, maxDistance?: number, pitch?: number)", "boolean",
+            "Plays a 3D spatialized one-shot sound at 'position'.")
+        .Function("StopAll", []() { AudioSystem::GetInstance().StopAll(); }, "()", "", "Stops all active one-shot and clip sounds.")
+        .Function("SetMasterVolume", [](float v) { AudioSystem::GetInstance().SetMasterVolume(v); }, "(volume: number)", "", "Sets global master volume (1.0 = 100%).")
+        .Function("GetMasterVolume", []() { return AudioSystem::GetInstance().GetMasterVolume(); }, "()", "number", "Current global master volume.");
 }
 
 // =====================================================================================
@@ -627,10 +761,217 @@ void ScriptEngine::RegisterLights()
     }
 }
 
+namespace
+{
+    // A terrain chunk being built on the worker thread
+    struct TerrainJob
+    {
+        int id = 0;
+        uint64_t templateId = 0;
+        TerrainChunkRequest request;
+    };
+
+    NodeParam* FindGraphParam(const std::string& tab, const std::string& node, const std::string& key)
+    {
+        SceneManager* sm = ServiceLocator::GetSceneManager();
+        if (!sm) return nullptr;
+        for (auto& t : sm->GetGraphTabs())
+        {
+            if (!t.graph || (!tab.empty() && t.name != tab)) continue;
+            for (GraphNode* n : t.graph->GetNodes())
+                if (n && (n->title == node || n->type == node))
+                    if (NodeParam* p = n->FindParam(key)) return p;
+        }
+        return nullptr;
+    }
+}
+
+void ScriptEngine::RegisterProcedural()
+{
+    auto& reg = ScriptApi::Registry::Get();
+
+    // --- Camera
+    ScriptApi::Table(lua, "Camera", "The camera being rendered (editor camera, or the player's in the Game view).")
+        .Value("position", glm::vec3(0.0f), "vec3", "World position (updated every frame).")
+        .Value("forward", glm::vec3(0.0f, 0.0f, -1.0f), "vec3", "View direction (updated every frame).");
+
+    // --- Scene.Destroy (deferred: scripts run while the engine walks the object list)
+    sol::table scene = lua["Scene"];
+    scene.set_function("Destroy", [this](GameObject* obj) { if (obj) QueueDestroy(obj); });
+    reg.AddType("Scene", "").Add({ "Destroy", Kind::Function, "", "(object: GameObject)", "Removes an object from the scene at the end of the frame.", true });
+
+    // --- Graph parameters
+    ScriptApi::Table(lua, "Graph", "Read / change parameters of the scene's node graphs (Node Editor tabs).")
+        .Function("GetParam", [](const std::string& tab, const std::string& node, const std::string& key, sol::this_state s) -> sol::object {
+                NodeParam* p = FindGraphParam(tab, node, key);
+                if (!p || !p->target) return sol::make_object(s, sol::lua_nil);
+                switch (p->kind)
+                {
+                case NodeParam::Kind::Float: return sol::make_object(s, *static_cast<float*>(p->target));
+                case NodeParam::Kind::Int:
+                case NodeParam::Kind::Enum:
+                case NodeParam::Kind::Seed: return sol::make_object(s, *static_cast<int*>(p->target));
+                case NodeParam::Kind::Bool: return sol::make_object(s, *static_cast<bool*>(p->target));
+                case NodeParam::Kind::Vec2: return sol::make_object(s, *static_cast<glm::vec2*>(p->target));
+                case NodeParam::Kind::Vec3: return sol::make_object(s, *static_cast<glm::vec3*>(p->target));
+                default: return sol::make_object(s, sol::lua_nil);
+                }
+            }, "(tab: string, node: string, key: string)", "any",
+            "A node parameter: Graph.GetParam(\"Terrain\", \"Perlin Noise\", \"amplitude\"). Node by title or type; tab \"\" searches every tab. nil if missing.")
+        .Function("SetParam", [](const std::string& tab, const std::string& node, const std::string& key, double value) {
+                SceneManager* sm = ServiceLocator::GetSceneManager();
+                if (!sm) return false;
+                for (auto& t : sm->GetGraphTabs())
+                {
+                    if (!t.graph || (!tab.empty() && t.name != tab)) continue;
+                    for (GraphNode* n : t.graph->GetNodes())
+                        if (n && (n->title == node || n->type == node) && n->SetParamValue(key, value)) return true;
+                }
+                return false;
+            }, "(tab: string, node: string, key: string, value: number)", "boolean", "Sets a number / bool parameter (the graph does not re-run by itself).");
+
+    // --- Terrain chunks
+    auto job = lua.new_usertype<TerrainJob>("TerrainJob", sol::no_constructor);
+    ScriptApi::Class<TerrainJob>(job, reg.AddType("TerrainJob", "A terrain chunk being generated on a worker thread."))
+        .ReadOnly("ready", [](const TerrainJob& j) { return TerrainChunks::Get().GetState(j.id) == TerrainChunks::State::Ready; }, "boolean", "The mesh is built: call Spawn.")
+        .ReadOnly("x", [](const TerrainJob& j) { return j.request.chunkX; }, "number", "Chunk column.")
+        .ReadOnly("z", [](const TerrainJob& j) { return j.request.chunkZ; }, "number", "Chunk row.")
+        .Method("Spawn", [this](TerrainJob& j, const std::string& name, sol::optional<bool> collider) -> GameObject* {
+                MeshData mesh;
+                if (!TerrainChunks::Get().Take(j.id, mesh)) return nullptr;
+                SceneManager* sm = ServiceLocator::GetSceneManager();
+                if (!sm) return nullptr;
+                GameObject* tmpl = GameObjectRegistry::FindByID(j.templateId);
+                GameObject* obj = TerrainChunks::SpawnChunk(*sm, tmpl, j.request, mesh, name, collider.value_or(true), false);
+                QueueSpawn(obj);
+                return obj;
+            }, "(name: string, collider?: boolean)", "GameObject", "Creates the chunk object (added at the end of the frame; static mesh collider unless collider = false).")
+        .Method("Cancel", [](TerrainJob& j) { TerrainChunks::Get().Cancel(j.id); }, "()", "", "Drops the job.");
+
+    ScriptApi::Table(lua, "Terrain", "Infinite terrain: chunks that continue a Perlin terrain plane seamlessly, built off the main thread.")
+        .Function("ChunkSize", [](GameObject* tmpl) { return TerrainChunks::ChunkSize(tmpl); },
+            "(template: GameObject)", "vec2", "World size of one chunk (the template plane's size).")
+        .Function("BuildChunk", [](sol::table o) {
+                TerrainChunkRequest r;
+                GameObject* tmpl = o.get_or<GameObject*>("template", nullptr);
+                TerrainChunks::TemplateExtent(tmpl, r.localMin, r.localMax);
+                r.chunkX = o.get_or("x", 0);
+                r.chunkZ = o.get_or("z", 0);
+                r.resolution = o.get_or("resolution", r.resolution);
+                r.amplitude = o.get_or("amplitude", r.amplitude);
+                r.frequency = o.get_or("frequency", r.frequency);
+                r.octaves = o.get_or("octaves", r.octaves);
+                r.persistence = o.get_or("persistence", r.persistence);
+                r.ridged = o.get_or("ridged", r.ridged);
+                r.seed = o.get_or("seed", r.seed);
+                r.offsetX = o.get_or("offsetX", r.offsetX);
+                r.offsetZ = o.get_or("offsetZ", r.offsetZ);
+                r.skirtDepth = o.get_or("skirt", r.amplitude * 0.05f + 5.0f);
+                TerrainJob j;
+                j.request = r;
+                j.templateId = tmpl ? tmpl->GetID() : 0;
+                j.id = TerrainChunks::Get().Submit(r);
+                return j;
+            }, "(options: table)", "TerrainJob",
+            "Starts building chunk {template = plane, x = 1, z = 0, resolution = 257, amplitude, frequency, octaves, persistence, ridged, seed, offsetX, offsetZ, skirt}. Noise options = the Perlin Noise node's.")
+        .Function("Pending", []() { return TerrainChunks::Get().PendingCount(); }, "()", "number", "Chunks still being built.");
+
+    // --- World: the scene's whole procedural pipeline, chunk after chunk
+    struct WorldChunk { int id = 0; };
+    auto stateName = [](ChunkWorld::Info::State s) -> std::string {
+        switch (s)
+        {
+        case ChunkWorld::Info::State::Queued: return "queued";
+        case ChunkWorld::Info::State::Running: return "running";
+        case ChunkWorld::Info::State::Ready: return "ready";
+        case ChunkWorld::Info::State::Failed: return "failed";
+        case ChunkWorld::Info::State::Spawned: return "spawned";
+        case ChunkWorld::Info::State::Cancelled: return "cancelled";
+        default: return "gone";
+        }
+    };
+    auto wc = lua.new_usertype<WorldChunk>("WorldChunk", sol::no_constructor);
+    ScriptApi::Class<WorldChunk>(wc, reg.AddType("WorldChunk", "One chunk of the endless world: generated in the background, then spawned / unloaded."))
+        .ReadOnly("x", [](const WorldChunk& c) { return ChunkWorld::Get().GetInfo(c.id).x; }, "number", "Chunk column (0, 0 = the original terrain).")
+        .ReadOnly("z", [](const WorldChunk& c) { return ChunkWorld::Get().GetInfo(c.id).z; }, "number", "Chunk row.")
+        .ReadOnly("state", [stateName](const WorldChunk& c) { return stateName(ChunkWorld::Get().GetInfo(c.id).state); }, "string", "queued, running, ready, spawned, failed, cancelled or gone.")
+        .ReadOnly("ready", [](const WorldChunk& c) { return ChunkWorld::Get().GetInfo(c.id).state == ChunkWorld::Info::State::Ready; }, "boolean", "Generated: call Spawn.")
+        .ReadOnly("spawned", [](const WorldChunk& c) { return ChunkWorld::Get().GetInfo(c.id).state == ChunkWorld::Info::State::Spawned; }, "boolean", "In the scene.")
+        .ReadOnly("failed", [](const WorldChunk& c) { return ChunkWorld::Get().GetInfo(c.id).state == ChunkWorld::Info::State::Failed; }, "boolean", "Generation failed (see status).")
+        .ReadOnly("progress", [](const WorldChunk& c) { return ChunkWorld::Get().GetInfo(c.id).progress; }, "number", "Generation progress 0..1.")
+        .ReadOnly("status", [](const WorldChunk& c) { return ChunkWorld::Get().GetInfo(c.id).status; }, "string", "What is being generated now, or the error.")
+        .ReadOnly("seconds", [](const WorldChunk& c) { return ChunkWorld::Get().GetInfo(c.id).seconds; }, "number", "Generation time so far.")
+        .ReadOnly("terrain", [](const WorldChunk& c) { return ChunkWorld::Get().TerrainOf(c.id); }, "GameObject", "The chunk's terrain once spawned.")
+        .Method("Spawn", [](WorldChunk& c) { ChunkWorld::Get().RequestSpawn(c.id); }, "()", "", "Moves the generated chunk into the scene (end of frame).")
+        .Method("Unload", [](WorldChunk& c) { ChunkWorld::Get().RequestUnload(c.id); }, "()", "", "Removes the chunk (or stops generating it).")
+        .Method("Cancel", [](WorldChunk& c) { ChunkWorld::Get().Cancel(c.id); }, "()", "", "Stops generating it.");
+
+    ScriptApi::Table(lua, "World", "Endless world: every Node Editor graph runs again for each chunk around the template terrain, in the background.")
+        .Function("Begin", [](GameObject* tmpl, sol::this_state s) -> sol::object {
+                SceneManager* sm = ServiceLocator::GetSceneManager();
+                std::string error;
+                if (!sm || !ChunkWorld::Get().Begin(*sm, tmpl, &error)) return sol::make_object(s, error.empty() ? std::string("no scene") : error);
+                return sol::make_object(s, true);
+            }, "(template: GameObject)", "any", "Starts the world around this terrain (chunk 0, 0). true, or the reason it cannot.")
+        .Function("Generate", [](int x, int z) { return WorldChunk{ ChunkWorld::Get().Submit(x, z) }; },
+            "(x: number, z: number)", "WorldChunk", "Starts generating chunk x, z (all graphs, on a worker thread).")
+        .Function("ChunkSize", []() { return ChunkWorld::Get().ChunkSize(); }, "()", "vec2", "World size of one chunk.")
+        .Function("Pending", []() { return ChunkWorld::Get().Pending(); }, "()", "number", "Chunks queued or generating.")
+        .Function("SetWorkers", [](int n) { ChunkWorld::Get().SetWorkerCount(n); }, "(count: number)", "", "Chunks generated at the same time (threads).")
+        .Function("SetRivers", [](bool on) { ChunkWorld::Get().SetWorldRivers(on); }, "(on: boolean)", "",
+            "Rivers continue from chunk to chunk: one network for the whole world, lakes where it pools (on by default). Call before World.Begin.");
+}
+
+void ScriptEngine::SetCamera(const glm::vec3& position, const glm::vec3& forward)
+{
+    sol::table camera = lua["Camera"];
+    if (!camera.valid()) return;
+    camera["position"] = position;
+    camera["forward"] = forward;
+}
+
+void ScriptEngine::FlushDeferred(SceneManager& scene)
+{
+    // Destroys first: an object spawned and destroyed in the same frame never enters the scene
+    std::vector<GameObject*> destroys;
+    destroys.swap(m_PendingDestroys);
+    for (GameObject* obj : destroys)
+    {
+        auto pending = std::find(m_PendingSpawns.begin(), m_PendingSpawns.end(), obj);
+        if (pending != m_PendingSpawns.end()) { m_PendingSpawns.erase(pending); delete obj; continue; }
+        auto& objects = scene.GetObjects();
+        if (std::find(objects.begin(), objects.end(), obj) == objects.end()) continue; // already gone
+        m_PlaySpawned.erase(std::remove(m_PlaySpawned.begin(), m_PlaySpawned.end(), obj), m_PlaySpawned.end());
+        scene.RemoveObject(obj->GetName());
+    }
+    for (GameObject* obj : m_PendingSpawns)
+    {
+        scene.AddObject(obj);
+        m_PlaySpawned.push_back(obj);
+    }
+    m_PendingSpawns.clear();
+
+    // World chunks scripts spawned / unloaded
+    ChunkWorld::Get().Flush(scene);
+}
+
+void ScriptEngine::CleanupPlaySpawns(SceneManager& scene)
+{
+    for (GameObject* obj : m_PendingSpawns) delete obj;
+    m_PendingSpawns.clear();
+    m_PendingDestroys.clear();
+    auto& objects = scene.GetObjects();
+    for (GameObject* obj : m_PlaySpawned)
+        if (std::find(objects.begin(), objects.end(), obj) != objects.end()) scene.RemoveObject(obj->GetName());
+    m_PlaySpawned.clear();
+}
+
 void ScriptEngine::BeginFrame(float deltaTime)
 {
     m_ScriptTime += deltaTime;
     m_FrameCount++;
+    if (GLFWwindow* window = glfwGetCurrentContext())
+        for (auto& [key, state] : m_WatchedKeys) { state.wasDown = state.down; state.down = glfwGetKey(window, key) == GLFW_PRESS; }
     sol::table time = lua["Time"];
     if (!time.valid()) return;
     time["deltaTime"] = deltaTime;
@@ -656,6 +997,17 @@ void ScriptEngine::RegisterInput()
             GLFWwindow* window = glfwGetCurrentContext();
             return window && glfwGetKey(window, key) == GLFW_PRESS;
         }, "(key: number)", "boolean", "Whether a key is held (Input.KEY_W, Input.KEY_SPACE...).")
+        .Function("WasKeyPressed", [this](int key) -> bool {
+            // Pressed this frame (held keys count once). A key is followed from its first query on.
+            auto it = m_WatchedKeys.find(key);
+            if (it == m_WatchedKeys.end()) {
+                GLFWwindow* window = glfwGetCurrentContext();
+                bool down = window && glfwGetKey(window, key) == GLFW_PRESS;
+                m_WatchedKeys[key] = { down, down };
+                return false;
+            }
+            return it->second.down && !it->second.wasDown;
+        }, "(key: number)", "boolean", "Whether a key went down this frame (toggles: Input.WasKeyPressed(Input.KEY_F)).")
         .Function("IsMouseDown", [](int button) -> bool {
             GLFWwindow* window = glfwGetCurrentContext();
             return window && glfwGetMouseButton(window, button) == GLFW_PRESS;
@@ -748,6 +1100,7 @@ void ScriptEngine::Init()
     RegisterSceneApi();
     RegisterInput();
     RegisterLights();
+    RegisterProcedural();
     DocumentStandardLibrary();
 
     std::cout << "ScriptEngine Initialized with Lua 5.4 and sol2 (" << ScriptApi::Registry::Get().Types().size() << " documented types)." << std::endl;

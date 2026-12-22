@@ -29,7 +29,6 @@ layout(std430, binding = 1) writeonly buffer VisibilityBuffer {
 uniform uint  objectCount;
 uniform mat4  viewProjTM;
 uniform vec2  viewSize;
-uniform float viewCullThreshold;
 uniform float nearPlane;
 uniform float farPlane;
 
@@ -70,7 +69,7 @@ void main() {
     vec4 bboxMax = bounds[id].bboxMax;
 
     // ---------------------------------------------------------------
-    // Step 1: Project all 8 corners for frustum + sub-pixel cull
+    // Step 1: Project all 8 corners
     // ---------------------------------------------------------------
     vec4 hPositions[8];
     vec3 clipmin = vec3(1e10);
@@ -93,19 +92,11 @@ void main() {
         }
     }
 
-    // Frustum cull: if all corners are on the wrong side of any plane -> culled
+    // Out of that view: nothing known about it (the results are used a few frames later, by a
+    // camera that may have turned; the CPU culls against its own frustum)
     if (clipbits != 0u) {
-        visibility[id] = 0u;
+        visibility[id] = 1u;
         return;
-    }
-
-    // Sub-pixel cull: only if all corners are in front of camera
-    if (!anyBehindCamera) {
-        vec2 dim = (clipmax.xy - clipmin.xy) * 0.5 * viewSize;
-        if (max(dim.x, dim.y) < viewCullThreshold) {
-            visibility[id] = 0u;
-            return;
-        }
     }
 
     // ---------------------------------------------------------------
@@ -147,5 +138,7 @@ void main() {
 
     // Linearized comparison with a small bias against z-fighting / dynamic surfaces
     bool occluded = linearizeDepth(nearestDepth01) > linearizeDepth(maxOccluderDepth) + 0.5;
-    visibility[id] = occluded ? 0u : 1u;
+    // 0: hidden, 2: hidden as far as it was on screen (part of it was beyond the edge), 1: visible
+    bool cut = any(lessThan(clipmin.xy, vec2(-1.0))) || any(greaterThan(clipmax.xy, vec2(1.0)));
+    visibility[id] = !occluded ? 1u : (cut ? 2u : 0u);
 }

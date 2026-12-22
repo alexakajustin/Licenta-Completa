@@ -265,6 +265,10 @@ public:
 	// Values are dropped after a run (they can be huge); tests and tools may keep them to inspect
 	bool keepValues = false;
 
+	// Off: the run leaves the scene's objects' components alone. Background chunk generation runs
+	// in a sandbox scene that borrows live objects (models to scatter): they must not be touched
+	bool keepComponents = true;
+
 private:
 	uint64_t uid;
 	std::vector<GraphNode*> nodes;

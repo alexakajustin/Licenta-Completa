@@ -33,6 +33,9 @@
 		if (j.contains("detailDensity")) gs.detailDensity = j["detailDensity"];
 		if (j.contains("impostors")) gs.impostors = j["impostors"];
 		if (j.contains("impostorResolution")) gs.impostorResolution = j["impostorResolution"];
+		if (j.contains("waterReflectionScale")) gs.waterReflectionScale = j["waterReflectionScale"];
+		if (j.contains("waterCaustics")) gs.waterCaustics = j["waterCaustics"];
+		if (j.contains("shadowSpreadUpdates")) gs.shadowSpreadUpdates = j["shadowSpreadUpdates"];
 		if (j.contains("waterDetail")) gs.waterDetail = j["waterDetail"];
 		if (j.contains("windSpeed")) gs.windSpeed = j["windSpeed"];
 		if (j.contains("windDirection")) gs.windDirection = j["windDirection"];
@@ -78,6 +81,7 @@
 		if (j.contains("cloudsLayer")) gs.cloudsLayer = j["cloudsLayer"];
 		if (j.contains("cloudsSpeed")) gs.cloudsSpeed = j["cloudsSpeed"];
 		if (j.contains("cloudsSharpness")) gs.cloudsSharpness = j["cloudsSharpness"];
+		if (j.contains("cloudsHigh")) gs.cloudsHigh = j["cloudsHigh"];
 		if (j.contains("cloudShadowsEnabled")) gs.cloudShadowsEnabled = j["cloudShadowsEnabled"];
 		if (j.contains("cloudShadowStrength")) gs.cloudShadowStrength = j["cloudShadowStrength"];
 
@@ -104,4 +108,8 @@
 		if (j.contains("enableOcclusionCulling")) gs.enableOcclusionCulling = j["enableOcclusionCulling"];
 		if (j.contains("debugShowHiZ")) gs.debugShowHiZ = j["debugShowHiZ"];
 		if (j.contains("debugShowCulling")) gs.debugShowCulling = j["debugShowCulling"];
-	
+		if (j.contains("bloomIntensity")) gs.bloomIntensity = j["bloomIntensity"];
+		if (j.contains("bloomSpread")) gs.bloomSpread = j["bloomSpread"];
+		if (j.contains("sunSize")) gs.sunSize = j["sunSize"];
+		if (j.contains("sunGlow")) gs.sunGlow = j["sunGlow"];
+		if (j.contains("sunRays")) gs.sunRays = j["sunRays"];

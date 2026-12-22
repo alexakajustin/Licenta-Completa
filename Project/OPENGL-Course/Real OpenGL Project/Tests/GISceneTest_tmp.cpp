@@ -12,14 +12,50 @@
 #include "Rendering/TemporalAA.h"
 #include "Rendering/GlobalIllumination.h"
 #include "Rendering/CloudShadows.h"
+#include "Rendering/CloudVolume.h"
 #include "Rendering/VolumetricFog.h"
 #include "Rendering/PostProcess.h"
 #include "Rendering/AmbientOcclusion.h"
+#include "Rendering/PlanarReflection.h"
+#include "Rendering/SkyPass.h"
 #include "Lighting/DirectionalLight.h"
 #include "Lighting/PointLight.h"
 #include "Lighting/SpotLight.h"
 #include "Core/Camera.h"
 #include "Rendering/Shader.h"
+#include "Procedural/ChunkWorld.h"
+#include "Editor/DebugOverlay.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <dbghelp.h>
+#pragma comment(lib, "dbghelp.lib")
+// Access violations print their stack (symbols from the pdb): a crash on a worker is otherwise silent
+static LONG CALLBACK GIS_CrashStack(EXCEPTION_POINTERS* ep)
+{
+	if (ep->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION) return EXCEPTION_CONTINUE_SEARCH;
+	static bool init = false;
+	HANDLE proc = GetCurrentProcess();
+	if (!init) { SymSetOptions(SYMOPT_LOAD_LINES | SYMOPT_UNDNAME); SymInitialize(proc, nullptr, TRUE); init = true; }
+	void* frames[48];
+	USHORT n = CaptureStackBackTrace(0, 48, frames, nullptr);
+	printf("[CRASH] access violation at %p (thread %lu)", ep->ExceptionRecord->ExceptionAddress, GetCurrentThreadId()); printf("%c", 10);
+	char buf[sizeof(SYMBOL_INFO) + 256]; SYMBOL_INFO* sym = (SYMBOL_INFO*)buf;
+	for (USHORT i = 0; i < n; i++) {
+		sym->SizeOfStruct = sizeof(SYMBOL_INFO); sym->MaxNameLen = 255;
+		DWORD64 disp = 0; IMAGEHLP_LINE64 line{}; line.SizeOfStruct = sizeof(line); DWORD ld = 0;
+		const char* name = SymFromAddr(proc, (DWORD64)frames[i], &disp, sym) ? sym->Name : "?";
+		if (SymGetLineFromAddr64(proc, (DWORD64)frames[i], &ld, &line)) printf("[CRASH]   %s  %s:%lu", name, line.FileName, line.LineNumber);
+		else printf("[CRASH]   %s", name);
+		printf("%c", 10);
+	}
+	fflush(stdout);
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+#include "Core/GpuDispatch.h"
+#include <chrono>
 #include <glm/gtc/type_ptr.hpp>
 #include "GraphicsSettings.h"
 #include "CommonValues.h"
@@ -29,6 +65,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <vector>
+#include <map>
 #include <algorithm>
 
 static void SavePFM(const char* path, const std::vector<float>& rgb, int w, int h)
@@ -39,7 +76,7 @@ static void SavePFM(const char* path, const std::vector<float>& rgb, int w, int 
 
 TEST_CASE("GI scenes")
 {
-	setvbuf(stdout, nullptr, _IONBF, 0);
+	if (!getenv("GI_BUFFERED")) setvbuf(stdout, nullptr, _IONBF, 0);
 	const char* scenePath = getenv("GI_SCENE");
 	const char* outDir = getenv("GI_OUT");
 	if (!scenePath || !outDir) return;
@@ -83,7 +120,8 @@ TEST_CASE("GI scenes")
 		V("zenithDay", gs.zenithDay); V("horizonDay", gs.horizonDay); V("zenithSunset", gs.zenithSunset);
 		V("horizonSunset", gs.horizonSunset); V("zenithNight", gs.zenithNight); V("horizonNight", gs.horizonNight);
 	}
-	gs.enableOcclusionCulling = false;
+	InstancedGroup::foliageDepthPrepass = getenv("GI_NOPREPASS") == nullptr;
+	gs.enableOcclusionCulling = getenv("GI_OCCLUSION") != nullptr;
 
 	Renderer renderer;
 	renderer.Init();
@@ -124,6 +162,11 @@ TEST_CASE("GI scenes")
 		if (GameObject* t = scene.FindObject("Plane"))
 			printf("[GIS] terrain: %zu vertices, %zu triangles\n", t->GetCPUMeshData().vertices.size() / 14, t->GetCPUMeshData().indices.size() / 3);
 		if (std::string(ex) == "only") return;
+	}
+	if (const char* save = getenv("GI_SAVESCENE")) {	// The scene with its generated meshes and instances, as the editor saves it
+		CHECK(SceneSerializer::SaveScene(save, scene, &camera));
+		printf("[GIS] saved %s\n", save);
+		if (!getenv("GI_CAMS")) return;
 	}
 	if (getenv("GI_LISTWATER")) {
 		for (auto& o : scene.GetObjects()) {
@@ -169,6 +212,14 @@ TEST_CASE("GI scenes")
 			snprintf(path, sizeof(path), "%s/%s_river.bin", outDir, tag);
 			fp = fopen(path, "wb"); fwrite(xzu.data(), 4, xzu.size(), fp); fclose(fp);
 		}
+		if (GameObject* r = scene.FindObject("Lake_Water_467")) {	// The lakes' triangles: x, z, y per corner
+			const auto& rv = r->GetCPUMeshData().vertices; const auto& ri = r->GetCPUMeshData().indices;
+			glm::mat4 rm = r->GetWorldMatrix();
+			std::vector<float> xzy;
+			for (auto i : ri) { glm::vec4 w = rm * glm::vec4(rv[i * 14], rv[i * 14 + 1], rv[i * 14 + 2], 1.0f); xzy.push_back(w.x); xzy.push_back(w.z); xzy.push_back(w.y); }
+			snprintf(path, sizeof(path), "%s/%s_lake.bin", outDir, tag);
+			fp = fopen(path, "wb"); fwrite(xzy.data(), 4, xzy.size(), fp); fclose(fp);
+		}
 		if (!getenv("GI_CAMS")) return;
 	}
 	if (const char* layerStr = getenv("GI_MASKTEST")) {	// Layer N hidden west of x = 20 (mask check)
@@ -211,23 +262,8 @@ TEST_CASE("GI scenes")
 	glBindBufferBase(GL_UNIFORM_BUFFER, CLOUD_SHADOW_UBO_BINDING, cloudUbo);
 
 	// The sky behind the scene (Application's full-screen sky pass, at full resolution, no history)
-	Shader noiseCS; noiseCS.CreateComputeShader("Assets/Shaders/cloud_noise.glsl");
-	GLuint noiseTex[2] = { 0, 0 };
-	for (int m = 0; m < 2; m++) {
-		int size = m == 0 ? 128 : 64;
-		glGenTextures(1, &noiseTex[m]); glBindTexture(GL_TEXTURE_3D, noiseTex[m]);
-		glTexStorage3D(GL_TEXTURE_3D, 1 + (int)std::floor(std::log2((float)size)), GL_RGBA8, size, size, size);
-		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-		glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_S, GL_REPEAT); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_T, GL_REPEAT); glTexParameteri(GL_TEXTURE_3D, GL_TEXTURE_WRAP_R, GL_REPEAT);
-		noiseCS.UseShader();
-		glUniform1i(glGetUniformLocation(noiseCS.GetShaderID(), "mode"), m);
-		glUniform1i(glGetUniformLocation(noiseCS.GetShaderID(), "size"), size);
-		glBindImageTexture(0, noiseTex[m], 0, GL_TRUE, 0, GL_WRITE_ONLY, GL_RGBA8);
-		glDispatchCompute((size + 3) / 4, (size + 3) / 4, (size + 3) / 4);
-		glMemoryBarrier(GL_ALL_BARRIER_BITS);
-		glGenerateMipmap(GL_TEXTURE_3D);
-	}
-	renderer.SetCloudNoise(noiseTex[0], noiseTex[1]);
+	CloudVolume clouds; clouds.Init();
+	renderer.SetClouds(&clouds);
 	Shader skyShader; skyShader.CreateFromFiles("Assets/Shaders/volumetric_sky.vert", "Assets/Shaders/volumetric_sky.frag");
 	GLuint quadVAO, quadVBO;
 	{
@@ -249,13 +285,8 @@ TEST_CASE("GI scenes")
 		glm::vec3 toSun = -glm::normalize(*light.GetDirectionPtr());
 		glUniform3fv(glGetUniformLocation(id, "sunDir"), 1, glm::value_ptr(toSun));
 		glUniform3fv(glGetUniformLocation(id, "sunColor"), 1, glm::value_ptr(*light.GetColourPtr()));
-		glUniform1f(glGetUniformLocation(id, "time"), simTime);
 		glUniform1i(glGetUniformLocation(id, "jitterFrame"), skyFrame++);
 		glUniform1i(glGetUniformLocation(id, "cloudsEnabled"), gs.cloudsEnabled ? 1 : 0);
-		glUniform1f(glGetUniformLocation(id, "cloudsDensity"), gs.cloudsDensity);
-		glUniform1f(glGetUniformLocation(id, "cloudsLayer"), gs.cloudsLayer);
-		glUniform1f(glGetUniformLocation(id, "cloudsSpeed"), gs.cloudsSpeed);
-		glUniform1f(glGetUniformLocation(id, "cloudsSharpness"), gs.cloudsSharpness);
 		glUniform3fv(glGetUniformLocation(id, "zenithDay"), 1, glm::value_ptr(gs.zenithDay));
 		glUniform3fv(glGetUniformLocation(id, "horizonDay"), 1, glm::value_ptr(gs.horizonDay));
 		glUniform3fv(glGetUniformLocation(id, "zenithSunset"), 1, glm::value_ptr(gs.zenithSunset));
@@ -265,9 +296,7 @@ TEST_CASE("GI scenes")
 		glUniform1i(glGetUniformLocation(id, "physicalAtmosphere"), gs.physicalAtmosphere ? 1 : 0);
 		glUniform3fv(glGetUniformLocation(id, "cameraWorldPos"), 1, glm::value_ptr(camPos));
 		renderer.GetAtmosphere().Bind(id);
-		glActiveTexture(GL_TEXTURE0 + 40); glBindTexture(GL_TEXTURE_3D, noiseTex[0]); glUniform1i(glGetUniformLocation(id, "cloudShapeNoise"), 40);
-		glActiveTexture(GL_TEXTURE0 + 41); glBindTexture(GL_TEXTURE_3D, noiseTex[1]); glUniform1i(glGetUniformLocation(id, "cloudDetailNoise"), 41);
-		glActiveTexture(GL_TEXTURE0);
+		clouds.Bind(id, gs, simTime);
 	};
 	auto Quad = [&]() { glBindVertexArray(quadVAO); glDrawArrays(GL_TRIANGLE_STRIP, 0, 4); glBindVertexArray(0); };
 	auto DrawSky = [&]() {
@@ -282,114 +311,118 @@ TEST_CASE("GI scenes")
 	// ---- The engine's whole frame (GI_FULL): Application's passes in its order, down to the
 	// tone-mapped viewport. Fixed time step, so two runs go through the same clouds and fog.
 	CloudShadowMap cloudShadows; AmbientOcclusion ao; VolumetricFog fog; PostProcess post;
-	Shader skyTemporal, skyUpsample, godray;
-	GLuint skyHalfFBO = 0, skyHalfTex = 0, skyHistFBO[2] = { 0, 0 }, skyHistTex[2] = { 0, 0 };
-	int skyHistIndex = 0; bool skyHistValid = false; glm::mat4 skyPrevVPR(1.0f);
+	Shader godray;
+	SkyPass viewSky;
 	GLuint lastHdr = 0;
 	if (full) {
 		cloudShadows.Init(); ao.Init(); post.Init();
-		skyTemporal.CreateFromFiles("Assets/Shaders/volumetric_sky.vert", "Assets/Shaders/sky_temporal.frag");
-		skyUpsample.CreateFromFiles("Assets/Shaders/volumetric_sky.vert", "Assets/Shaders/sky_upsample.frag");
+		viewSky.Init();
 		godray.CreateFromFiles("Assets/Shaders/godrays.vert", "Assets/Shaders/godrays.frag");
-		auto alloc = [&](GLuint& f, GLuint& t) {
-			glGenFramebuffers(1, &f); glGenTextures(1, &t);
-			glBindTexture(GL_TEXTURE_2D, t);
-			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, W / 2, H / 2, 0, GL_RGBA, GL_HALF_FLOAT, nullptr);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-			glBindFramebuffer(GL_FRAMEBUFFER, f);
-			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, t, 0);
-		};
-		alloc(skyHalfFBO, skyHalfTex); alloc(skyHistFBO[0], skyHistTex[0]); alloc(skyHistFBO[1], skyHistTex[1]);
 		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 	}
-	// Application's renderSky: the half-resolution march, its temporal accumulation, the upscale
-	auto FullSky = [&]() {
-		glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND);
-		glm::mat4 invProj = glm::inverse(proj), invView = glm::inverse(view);
+	// Application::RenderSky
+	auto SkyBinder = [&](const glm::mat4& invProj, const glm::mat4& invView, int frame) {
 		SkyUniforms();
-		glBindFramebuffer(GL_FRAMEBUFFER, skyHalfFBO); glViewport(0, 0, W / 2, H / 2);
-		Quad();
-		int read = skyHistIndex; skyHistIndex = 1 - skyHistIndex;
-		glBindFramebuffer(GL_FRAMEBUFFER, skyHistFBO[skyHistIndex]);
-		skyTemporal.UseShader();
-		GLuint tid = skyTemporal.GetShaderID();
-		glUniformMatrix4fv(glGetUniformLocation(tid, "invProjection"), 1, GL_FALSE, glm::value_ptr(invProj));
-		glUniformMatrix4fv(glGetUniformLocation(tid, "invView"), 1, GL_FALSE, glm::value_ptr(invView));
-		glUniformMatrix4fv(glGetUniformLocation(tid, "prevViewProjRot"), 1, GL_FALSE, glm::value_ptr(skyPrevVPR));
-		glUniform1f(glGetUniformLocation(tid, "historyWeight"), skyHistValid ? 0.9f : 0.0f);
-		glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, skyHalfTex); glUniform1i(glGetUniformLocation(tid, "currentSky"), 0);
-		glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, skyHistTex[read]); glUniform1i(glGetUniformLocation(tid, "historySky"), 1);
-		Quad();
-		skyPrevVPR = proj * glm::mat4(glm::mat3(view)); skyHistValid = true;
-		glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, W, H);
-		skyUpsample.UseShader();
-		GLuint uid = skyUpsample.GetShaderID();
-		glUniformMatrix4fv(glGetUniformLocation(uid, "invProjection"), 1, GL_FALSE, glm::value_ptr(invProj));
-		glUniformMatrix4fv(glGetUniformLocation(uid, "invView"), 1, GL_FALSE, glm::value_ptr(invView));
-		glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, skyHistTex[skyHistIndex]); glUniform1i(glGetUniformLocation(uid, "skyTexture"), 0);
-		Quad();
-		glEnable(GL_DEPTH_TEST);
+		GLuint id = skyShader.GetShaderID();
+		glUniformMatrix4fv(glGetUniformLocation(id, "invProjection"), 1, GL_FALSE, glm::value_ptr(invProj));
+		glUniformMatrix4fv(glGetUniformLocation(id, "invView"), 1, GL_FALSE, glm::value_ptr(invView));
+		glUniform3fv(glGetUniformLocation(id, "cameraWorldPos"), 1, glm::value_ptr(glm::vec3(invView[3])));
+		glUniform1i(glGetUniformLocation(id, "jitterFrame"), frame);
 	};
-	// The app's planar reflection at the lake's height (Application: InitReflectionFBO + its reflection pass)
-	GLuint reflFBO = 0, reflTex = 0, reflDep = 0;
+	auto FullSky = [&]() {
+		SkyPass::Celestial celestial;
+		if (gs.physicalAtmosphere) {
+			celestial.atmosphere = &renderer.GetAtmosphere();
+			celestial.toSun = -glm::normalize(*light.GetDirectionPtr());
+			celestial.cameraPos = camPos;
+			celestial.time = simTime;
+			celestial.sunSize = gs.sunSize; celestial.sunGlow = gs.sunGlow;
+		}
+		viewSky.Render(fbo, W, H, proj, view, SkyBinder, celestial, renderer.GetWind().GetCloudDrift(), Quad);
+	};
+	// The app's planar reflection (Rendering/PlanarReflection.h), at 960x540
+	PlanarReflection mirror; SkyPass mirrorSky;
 	const int RW = 960, RH = 540;
-	const float lakeHeight = getenv("GI_LAKE") ? (float)atof(getenv("GI_LAKE")) : 261.0f;
-	if (full) {
-		glGenFramebuffers(1, &reflFBO); glBindFramebuffer(GL_FRAMEBUFFER, reflFBO);
-		glGenTextures(1, &reflTex); glBindTexture(GL_TEXTURE_2D, reflTex);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB, RW, RH, 0, GL_RGB, GL_UNSIGNED_BYTE, NULL);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, reflTex, 0);
-		glGenTextures(1, &reflDep); glBindTexture(GL_TEXTURE_2D, reflDep);
-		glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, RW, RH, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
-		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-		glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, reflDep, 0);
-		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-	}
+	if (full) mirrorSky.Init();
+	// GI_PROFILE=N: GPU and CPU time of every pass over N frames, after a view has settled. Timestamps
+	// read a few frames later: the measured frames overlap like the application's
+	struct ProfFrame { std::vector<std::pair<const char*, GLuint>> marks; std::vector<double> cpu; };
+	std::vector<ProfFrame> profFrames; bool profiling = false;
+	std::vector<GLuint> profPool;
+	auto Mark = [&](const char* name) {
+		if (!profiling) return;
+		if (profPool.empty()) { profPool.resize(256); glGenQueries(256, profPool.data()); }
+		GLuint query = profPool.back(); profPool.pop_back();
+		glQueryCounter(query, GL_TIMESTAMP);
+		profFrames.back().marks.push_back({ name, query });
+		profFrames.back().cpu.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count());
+	};
+	float timeScale = 1.0f;	// 0: the world stands still (GI_FREEZE), what still changes is noise
 	auto FullFrame = [&]() {
-		const float dt = 1.0f / 60.0f;
+		const float dt = timeScale / 60.0f;
+		if (profiling) profFrames.push_back({});
+		Mark("start");
 		simTime += dt;
 		glfwSetTime(simTime);	// The renderer's clock (water, wind) runs at the fixed step too
 		scene.UpdateImpostors(&gs);
 		renderer.UpdateWind(&gs, dt);
 		glm::mat4 sceneProj = taa.BeginFrame(proj, view, W, H, gs.taaEnabled, fbo);
+		Mark("setup");
 		renderer.DirectionalShadowMapPass(&light, scene, camPos, proj, view, 0.1f, gs.shadowDistance, &gs);
 		glm::vec3 toSun = -glm::normalize(*light.GetDirectionPtr());
-		cloudShadows.Update(camPos, toSun, gs, noiseTex[0], noiseTex[1], simTime, Quad);
+		Mark("shadow maps");
+		cloudShadows.Update(camPos, toSun, gs, clouds, simTime, Quad);
 		renderer.UpdateAtmosphere(&gs, light, camPos);
+		Mark("cloud shadows + atmosphere");
 		gi.Update(scene, camPos, view, light, pointLights, pc, spotLights, sc, gs, renderer.GetCullShaderID(),
 			gs.volumetricSkyEnabled ? renderer.GetProceduralSkyTextureID() : renderer.GetSkybox().GetTextureID());
-		if (!getenv("GI_NOPLANAR")) {
-			glBindFramebuffer(GL_FRAMEBUFFER, reflFBO); glViewport(0, 0, RW, RH);
-			glClearColor(0.1f, 0.1f, 0.1f, 1.0f); glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-			if (gs.volumetricSkyEnabled) {
-				glm::mat4 rm(1.0f); rm[1][1] = -1.0f; rm[3][1] = 2.0f * lakeHeight;
-				glm::mat4 keep = view; view = view * rm;
-				SkyUniforms();
-				glUniform1i(glGetUniformLocation(skyShader.GetShaderID(), "jitterFrame"), 0);
-				view = keep;
-				glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); Quad(); glEnable(GL_DEPTH_TEST);
+		Mark("global illumination");
+		const bool mirrorOn = mirror.Update(scene, camPos, proj, view, dt) && !getenv("GI_NOPLANAR");
+		scene.SetPlanarReflection(0, mirror.GetPlane(), glm::mat4(1.0f));
+		Mark("find water plane");
+		if (mirrorOn) {
+			mirror.Render(scene, proj, view, RW, RH, Quad,
+				[&](GLuint target, int w, int h, const glm::mat4& p, const glm::mat4& v) {
+					if (!gs.volumetricSkyEnabled) return;
+					mirrorSky.Render(target, w, h, p, v, SkyBinder, SkyPass::Celestial{}, renderer.GetWind().GetCloudDrift(), Quad);
+					Mark("reflection: sky");
+				},
+				[&](const glm::mat4& p, int w, int h) {
+					renderer.ReflectionPass(p, view, camPos, scene, light, pointLights, pc, spotLights, sc, w, h, mirror.GetPlane(), &gs);
+					Mark("reflection: scene");
+				});
+			if (getenv("GI_DUMPREFL") && outDir) {	// The mirror's own image and depth
+				std::vector<float> c((size_t)RW * RH * 3), d((size_t)RW * RH), d3((size_t)RW * RH * 3);
+				glBindTexture(GL_TEXTURE_2D, mirror.GetColour()); glGetTexImage(GL_TEXTURE_2D, 0, GL_RGB, GL_FLOAT, c.data());
+				glBindTexture(GL_TEXTURE_2D, mirror.GetDepth()); glGetTexImage(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT, GL_FLOAT, d.data());
+				glBindTexture(GL_TEXTURE_2D, 0);
+				for (size_t i = 0; i < d.size(); i++) d3[i * 3] = d3[i * 3 + 1] = d3[i * 3 + 2] = d[i];
+				char pn[512];
+				snprintf(pn, sizeof(pn), "%s/%s_refl.pfm", outDir, tag); SavePFM(pn, c, RW, RH);
+				snprintf(pn, sizeof(pn), "%s/%s_refldepth.pfm", outDir, tag); SavePFM(pn, d3, RW, RH);
 			}
-			renderer.ReflectionPass(proj, view, camPos, scene, light, pointLights, pc, spotLights, sc, RW, RH, lakeHeight, &gs);
-			glBindTexture(GL_TEXTURE_2D, reflTex); glGenerateMipmap(GL_TEXTURE_2D); glBindTexture(GL_TEXTURE_2D, 0);
-			scene.SetReflectionDepthTexture(reflDep); scene.SetReflectionPlaneHeight(lakeHeight);
-		}
+		} else { mirrorSky.InvalidateHistory(); mirror.InvalidateHistory(); }
+		Mark("reflection: mips");
 		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 		glViewport(0, 0, W, H);
 		glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 		glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 		if (gs.volumetricSkyEnabled) FullSky();
-		renderer.RenderPass(sceneProj, view, camPos, scene, light, pointLights, pc, spotLights, sc, W, H, dep, getenv("GI_NOPLANAR") ? 0 : reflTex, refraction, nullptr, &gs);
+		Mark("sky");
+		renderer.RenderPass(sceneProj, view, camPos, scene, light, pointLights, pc, spotLights, sc, W, H, dep, mirrorOn ? mirror.GetColour() : 0, refraction, nullptr, &gs);
+		Mark("scene");
 		if (gs.aoEnabled) ao.Render(fbo, dep, W, H, proj, gs, Quad);
+		Mark("ambient occlusion");
 		if (Renderer::AtmosphereLit(&gs)) {
 			glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, W, H);
 			renderer.GetAtmosphere().ApplyAerialPerspective(dep, proj, view, camPos, gs);
 		}
+		Mark("aerial perspective");
 		if (gs.volumetricFogEnabled) {
 			glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, W, H);
 			fog.Render(proj, view, camPos, light, dep, W, H, gs, simTime);
 		}
+		Mark("fog");
 		if (gs.godraysEnabled) {	// Application's god ray pass, as it is there
 			glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, W, H);
 			glDisable(GL_DEPTH_TEST); glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE);
@@ -403,25 +436,66 @@ TEST_CASE("GI scenes")
 			glUniform3fv(glGetUniformLocation(g, "sunDir"), 1, glm::value_ptr(toSun));
 			glm::vec3 godraySun = light.GetRenderColour();
 			glUniform3fv(glGetUniformLocation(g, "sunColor"), 1, glm::value_ptr(godraySun));
+			glUniform1i(glGetUniformLocation(g, "skyDrawsSun"), gs.volumetricSkyEnabled && gs.skyboxType == SkyboxType::Atmospheric && gs.physicalAtmosphere ? 1 : 0);
 			float sunIntensity = *light.GetAmbientIntensityPtr() + *light.GetDiffuseIntensityPtr();
 			glUniform1f(glGetUniformLocation(g, "exposure"), sunIntensity * 0.036f);
 			glUniform1f(glGetUniformLocation(g, "decay"), gs.godraysDecay);
 			glUniform1f(glGetUniformLocation(g, "density"), gs.godraysDensity);
 			glUniform1f(glGetUniformLocation(g, "weight"), sunIntensity * 0.014f);
+			glUniform1f(glGetUniformLocation(g, "sunRays"), gs.sunRays); glUniform1f(glGetUniformLocation(g, "sunSize"), gs.sunSize);
 			glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, dep); glUniform1i(glGetUniformLocation(g, "depthMap"), 0);
-			bool cloudMask = gs.volumetricSkyEnabled && gs.cloudsEnabled && gs.skyboxType == SkyboxType::Atmospheric && skyHistValid;
-			glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, cloudMask ? skyHistTex[skyHistIndex] : 0);
+			bool cloudMask = gs.volumetricSkyEnabled && gs.cloudsEnabled && gs.skyboxType == SkyboxType::Atmospheric && viewSky.GetTexture() != 0;
+			glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, cloudMask ? viewSky.GetTexture() : 0);
 			glUniform1i(glGetUniformLocation(g, "cloudMask"), 1);
 			glUniform1i(glGetUniformLocation(g, "useCloudMask"), cloudMask ? 1 : 0);
 			glActiveTexture(GL_TEXTURE0);
 			Quad();
 			glDisable(GL_BLEND); glEnable(GL_DEPTH_TEST);
 		}
+		Mark("god rays");
 		GLuint hdr = 0;
 		if (gs.taaEnabled) hdr = taa.Resolve(col, dep, W, H, Quad);
+		Mark("taa");
 		post.SetExtraExposure(renderer.GetAtmosphereExposure());
 		post.Apply(hdr, col, fbo, W, H, gs, dt, hdr ? gs.taaSharpness : 0.0f, Quad);
+		Mark("post");
 		lastHdr = hdr ? hdr : post.GetScratch();
+	};
+	auto Profile = [&](const char* name, int frames) {
+		profFrames.clear(); profiling = true;
+		auto t0 = std::chrono::steady_clock::now();
+		for (int f = 0; f < frames; f++) { FullFrame(); glFlush(); }
+		glFinish();
+		double wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / frames;
+		profiling = false;
+		std::vector<std::string> order; std::map<std::string, std::vector<double>> gpu, cpu;
+		for (auto& fr : profFrames) {
+			std::vector<GLuint64> t(fr.marks.size());
+			for (size_t i = 0; i < t.size(); i++) { glGetQueryObjectui64v(fr.marks[i].second, GL_QUERY_RESULT, &t[i]); profPool.push_back(fr.marks[i].second); }
+			for (size_t i = 1; i < t.size(); i++) {
+				const std::string n = fr.marks[i].first;
+				if (!gpu.count(n)) order.push_back(n);
+				gpu[n].push_back((t[i] - t[i - 1]) / 1e6); cpu[n].push_back(fr.cpu[i] - fr.cpu[i - 1]);
+			}
+			gpu["TOTAL"].push_back((t.back() - t.front()) / 1e6); cpu["TOTAL"].push_back(fr.cpu.back() - fr.cpu.front());
+		}
+		order.push_back("TOTAL");
+		auto Median = [](std::vector<double> v) { std::sort(v.begin(), v.end()); return v.empty() ? 0.0 : v[v.size() / 2]; };
+		printf("[PROF] %s %s: %.2f ms per frame\n", tag, name, wall);
+		for (auto& n : order) printf("[PROF]   %-28s gpu %7.3f  cpu %7.3f\n", n.c_str(), Median(gpu[n]), Median(cpu[n]));
+		if (getenv("GI_PROFILEOBJECTS")) {
+			DebugOverlay overlay;	// The scene pass' objects one by one (its own timers)
+			overlay.SetObjectProfiling(true);
+			for (int f = 0; f < 30; f++) { overlay.BeginFrame(); FullFrame(); overlay.EndFrame(); }
+			glFinish(); overlay.BeginFrame();
+			std::map<std::string, std::pair<double, double>> sum;
+			for (auto& c : overlay.GetObjectCosts()) { sum[c.name].first += c.gpuMs; sum[c.name].second += (double)c.gpuPrimitives; }
+			std::vector<std::pair<double, std::string>> top;
+			for (auto& kv : sum) top.push_back({ kv.second.first, kv.first });
+			std::sort(top.rbegin(), top.rend());
+			for (size_t i = 0; i < top.size() && i < 22; i++) printf("[PROF]     %-34s %7.3f ms %10.0f prims\n", top[i].second.c_str(), top[i].first, sum[top[i].second].second);
+		}
+		fflush(stdout);
 	};
 	GLuint q; glGenQueries(1, &q);
 	double best = 1e9;
@@ -466,8 +540,240 @@ TEST_CASE("GI scenes")
 		std::string n = name;
 		SaveTex(lastHdr, n.c_str(), W, H, false);
 		SaveTex(col, (n + "_ldr").c_str(), W, H, false);
-		SaveTex(skyHistTex[skyHistIndex], (n + "_mask").c_str(), W / 2, H / 2, true);
+		SaveTex(viewSky.GetTexture(), (n + "_mask").c_str(), W, H, true);
 	};
+	if (const char* cr = getenv("GI_CHUNKS")) {
+		AddVectoredExceptionHandler(1, GIS_CrashStack);	// Endless world cost: frames before, while chunks generate (stalls), after they spawn
+		const int radius = atoi(cr);
+		using Clock = std::chrono::steady_clock;
+		auto Ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+		auto Measure = [&](const char* label, int n) {
+			double cpu = 0, total = 0, worst = 0;
+			for (int f = 0; f < n; f++) {
+				auto t0 = Clock::now(); FullFrame(); auto t1 = Clock::now(); glFinish(); auto t2 = Clock::now();
+				cpu += Ms(t0, t1); total += Ms(t0, t2); worst = std::max(worst, Ms(t0, t2));
+			}
+			printf("[GIS] %s: frame %.1f ms (cpu submit %.1f ms), worst %.1f ms, %zu objects, %zu groups\n", label, total / n, cpu / n, worst,
+				scene.GetObjects().size(), scene.GetInstancedGroups().size());
+		};
+		for (int f = 0; f < 30; f++) FullFrame();
+		Measure("one chunk", 60);
+		GpuDispatch::SetMainThread();
+		ChunkWorld& world = ChunkWorld::Get();
+		std::string err;
+		REQUIRE_MESSAGE(world.Begin(scene, scene.FindObject(getenv("CHUNK_TEMPLATE") ? getenv("CHUNK_TEMPLATE") : "Plane"), &err), err);
+		world.SetWorkerCount(getenv("GI_WORKERS") ? atoi(getenv("GI_WORKERS")) : 3);
+		std::vector<int> ids;
+		int ccx = 0, ccz = 0;
+		if (const char* cc = getenv("GI_CHUNKCENTER")) sscanf(cc, "%d %d", &ccx, &ccz);	// Chunks around another one, far from the origin
+		for (int x = ccx - radius; x <= ccx + radius; x++) for (int z = ccz - radius; z <= ccz + radius; z++) if (x || z) ids.push_back(world.Submit(x, z));
+		auto start = Clock::now();
+		int frames = 0, spawned = 0, slow = 0; double worst = 0, drainTotal = 0, flushTotal = 0, flushWorst = 0, frameTotal = 0;
+		std::vector<bool> asked(ids.size(), false);
+		while ((spawned < (int)ids.size() || world.Pending() > 0) && Ms(start, Clock::now()) < 600000.0) {
+			auto t0 = Clock::now();
+			GpuDispatch::Drain();
+			auto t1 = Clock::now();
+			for (size_t i = 0; i < ids.size(); i++) {
+				ChunkWorld::Info info = world.GetInfo(ids[i]);
+				if (info.state == ChunkWorld::Info::State::Ready && !asked[i]) { world.RequestSpawn(ids[i]); asked[i] = true; }
+				if (info.state == ChunkWorld::Info::State::Failed && !asked[i]) { printf("[GIS] chunk failed: %s\n", info.status.c_str()); asked[i] = true; spawned++; }
+			}
+			auto t2 = Clock::now();
+			world.Flush(scene);
+			auto t3 = Clock::now();
+			FullFrame(); glFinish();
+			auto t4 = Clock::now();
+			spawned = 0;
+			for (size_t i = 0; i < ids.size(); i++) { auto s = world.GetInfo(ids[i]).state; if (s == ChunkWorld::Info::State::Spawned || s == ChunkWorld::Info::State::Failed) spawned++; }
+			double ms = Ms(t0, t4);
+			frames++; frameTotal += ms; worst = std::max(worst, ms); if (ms > 50.0) slow++;
+			drainTotal += Ms(t0, t1); flushTotal += Ms(t2, t3); flushWorst = std::max(flushWorst, Ms(t2, t3));
+			if (ms > 100.0) printf("[GIS]   %.1f s: frame %.0f ms (gl jobs %.0f, spawn %.0f, render %.0f)\n", Ms(start, t0) / 1000.0, ms, Ms(t0, t1), Ms(t2, t3), Ms(t3, t4));
+		}
+		printf("[GIS] streaming %d chunks: %.1f s, %d frames, avg %.1f ms, worst %.1f ms, %d frames > 50 ms; gl jobs %.0f ms total, spawn %.0f ms total (worst %.0f)\n",
+			(int)ids.size(), Ms(start, Clock::now()) / 1000.0, frames, frameTotal / std::max(frames, 1), worst, slow, drainTotal, flushTotal, flushWorst);
+		GpuDispatch::Drain(); world.Flush(scene);	// The last ready one (the origin stand-in comes in by itself)
+		Measure("all chunks", 60);
+		if (const char* cv = getenv("GI_CHUNKVIEW")) {	// "x y z yaw pitch;...": frames of the streamed world, TAG_vN
+			std::string all = cv; int k = 0;
+			for (size_t s = 0; s < all.size(); k++) {
+				size_t e = all.find(';', s); if (e == std::string::npos) e = all.size();
+				float x, y, z, yaw, pitch;
+				if (sscanf(all.substr(s, e - s).c_str(), "%f %f %f %f %f", &x, &y, &z, &yaw, &pitch) == 5) {
+					Camera c(glm::vec3(x, y, z), glm::vec3(0.0f, 1.0f, 0.0f), yaw, pitch, 5.0f, 0.5f);
+					camPos = c.getCameraPosition(); view = c.calculateViewMatrix();
+					taa.Invalidate(); fog.InvalidateHistory(); post.Invalidate(); viewSky.InvalidateHistory();
+					for (int f = 0; f < 120; f++) FullFrame();
+					char nm[16]; snprintf(nm, sizeof(nm), "v%d", k); SaveFull(nm);
+				}
+				s = e + 1;
+			}
+			for (auto* o : scene.GetObjects()) {	// Where every object is
+				glm::vec3 b0, b1; o->GetWorldBounds(b0, b1);
+				printf("[GIS] obj %s pos (%.0f %.0f %.0f) bounds (%.0f %.0f %.0f) - (%.0f %.0f %.0f)", o->GetName().c_str(), o->GetTransform().GetPosition().x, o->GetTransform().GetPosition().y, o->GetTransform().GetPosition().z, b0.x, b0.y, b0.z, b1.x, b1.y, b1.z);
+				printf("%c", 10);
+			}
+			{	// Rivers across chunk borders: each water row on a border has its twin in the neighbour
+				struct WV { glm::vec3 p; int owner; };
+				std::vector<WV> rows;
+				std::vector<GameObject*> rivers;
+				for (auto* o : scene.GetObjects()) if (o->GetName().rfind("River_Water", 0) == 0) rivers.push_back(o);
+				for (size_t r = 0; r < rivers.size(); r++) {
+					const MeshData& m = rivers[r]->GetCPUMeshData();
+					glm::mat4 w = rivers[r]->GetWorldMatrix();
+					for (int v = 0; v < m.GetVertexCount(); v++) {
+						glm::vec3 p = glm::vec3(w * glm::vec4(m.vertices[(size_t)v * 14], m.vertices[(size_t)v * 14 + 1], m.vertices[(size_t)v * 14 + 2], 1.0f));
+						float fx = std::fmod(std::abs(p.x - 1000.0f), 2000.0f), fz = std::fmod(std::abs(p.z - 1000.0f), 2000.0f);
+						if (std::min(fx, 2000.0f - fx) < 30.0f || std::min(fz, 2000.0f - fz) < 30.0f) rows.push_back({ p, (int)r });
+					}
+				}
+				int matched = 0, unmatched = 0; float worstXZ = 0.0f, worstY = 0.0f; glm::vec3 twin(0.0f);
+				for (const auto& a : rows) {
+					float best = 1e9f, dy = 0.0f;
+					for (const auto& b : rows) {
+						if (b.owner == a.owner) continue;
+						float dxz = glm::length(glm::vec2(a.p.x - b.p.x, a.p.z - b.p.z));
+						if (dxz < best) { best = dxz; dy = std::abs(a.p.y - b.p.y); }
+					}
+					if (best < 0.05f) { if (matched == 0) { twin = a.p; printf("[GIS] river twin at (%.1f %.1f %.1f)", a.p.x, a.p.y, a.p.z); printf("%c", 10); } matched++; worstXZ = std::max(worstXZ, best); worstY = std::max(worstY, dy); }
+					else unmatched++;
+				}
+				printf("[GIS] river water on borders: %zu vertices, %d with a twin across (worst %.3f m apart, %.3f m in height), %d without", rows.size(), matched, worstXZ, worstY, unmatched);
+				printf("%c", 10);
+				if (matched > 0 && getenv("GI_TWINVIEW")) {	// A river crossing a chunk border, from 70 m away
+					glm::vec3 eye = twin + glm::vec3(-55.0f, 35.0f, -45.0f);
+					glm::vec3 dir = glm::normalize(twin - eye);
+					Camera c(eye, glm::vec3(0.0f, 1.0f, 0.0f), glm::degrees(std::atan2(dir.z, dir.x)), glm::degrees(std::asin(dir.y)), 5.0f, 0.5f);
+					camPos = c.getCameraPosition(); view = c.calculateViewMatrix();
+					taa.Invalidate(); fog.InvalidateHistory(); post.Invalidate(); viewSky.InvalidateHistory();
+					for (int f = 0; f < 120; f++) FullFrame();
+					SaveFull("twin");
+				}
+				// Floating water: a river's centre line over ground far under it (the channel should be right
+				// under the water), with where it is
+				{
+					auto groundAt = [&](float wx, float wz) -> float {
+						int cx = (int)std::floor((wx + 1000.0f) / 2000.0f), cz = (int)std::floor((wz + 1000.0f) / 2000.0f);
+						GameObject* t = scene.FindObject("Plane_Chunk_" + std::to_string(cx) + "_" + std::to_string(cz));
+						if (!t) return -1e9f;
+						const MeshData& m = t->GetCPUMeshData();
+						int gg = (int)std::lround(std::sqrt((double)m.GetVertexCount()));
+						if (gg < 2) return -1e9f;
+						glm::vec3 l = glm::vec3(glm::inverse(t->GetWorldMatrix()) * glm::vec4(wx, 0.0f, wz, 1.0f));
+						float x0 = m.vertices[0], z0 = m.vertices[2], span = m.vertices[(size_t)(gg - 1) * 14] - x0;
+						float fx = glm::clamp((l.x - x0) / span * (gg - 1), 0.0f, (float)(gg - 1) - 1e-3f), fz = glm::clamp((l.z - z0) / span * (gg - 1), 0.0f, (float)(gg - 1) - 1e-3f);
+						int ix = (int)fx, iz = (int)fz; float tx = fx - ix, tz = fz - iz;
+						auto H = [&](int x, int z) { return m.vertices[((size_t)std::min(z, gg - 1) * gg + std::min(x, gg - 1)) * 14 + 1]; };
+						float hl = glm::mix(glm::mix(H(ix, iz), H(ix + 1, iz), tx), glm::mix(H(ix, iz + 1), H(ix + 1, iz + 1), tx), tz);
+						return glm::vec3(t->GetWorldMatrix() * glm::vec4(0.0f, hl, 0.0f, 1.0f)).y;
+					};
+					int rowsChecked = 0, floating = 0, shown = 0; float worstGap = 0.0f;
+					for (auto* o : scene.GetObjects()) {
+						if (o->GetName().rfind("River_Water", 0) != 0 || !o->GetVisible()) continue;
+						const MeshData& m = o->GetCPUMeshData();
+						glm::mat4 w = o->GetWorldMatrix();
+						for (int v = 5; v < m.GetVertexCount(); v += 11) {	// Column 5 of 11: the centre line
+							glm::vec3 pw = glm::vec3(w * glm::vec4(m.vertices[(size_t)v * 14], m.vertices[(size_t)v * 14 + 1], m.vertices[(size_t)v * 14 + 2], 1.0f));
+							float gnd = groundAt(pw.x, pw.z);
+							if (gnd < -1e8f) continue;
+							rowsChecked++;
+							float gap = pw.y - gnd;
+							worstGap = std::max(worstGap, gap);
+							if (gap > 2.5f) {
+								floating++;
+								if (shown < 8) { printf("[GIS]   floating river %.1f m over the ground at (%.1f %.1f %.1f) %s", gap, pw.x, pw.y, pw.z, o->GetName().c_str()); printf("%c", 10); shown++; }
+							}
+						}
+					}
+					printf("[GIS] river centre rows: %d, %d more than 2.5 m over the ground (worst %.1f m)", rowsChecked, floating, worstGap);
+					printf("%c", 10);
+				}
+				{	// Walls of water: lake triangles that are not flat (an edge hung down to lower ground)
+					int tris = 0, walls = 0, shown = 0; float worst = 0.0f; glm::vec3 worstAt(0.0f);
+					for (auto* o : scene.GetObjects()) {
+						if (o->GetName().rfind("Lake_Water", 0) != 0 || !o->GetVisible()) continue;
+						const MeshData& m = o->GetCPUMeshData();
+						glm::mat4 w = o->GetWorldMatrix();
+						for (size_t t = 0; t + 2 < m.indices.size(); t += 3) {
+							float y0 = m.vertices[(size_t)m.indices[t] * 14 + 1], y1 = m.vertices[(size_t)m.indices[t + 1] * 14 + 1], y2 = m.vertices[(size_t)m.indices[t + 2] * 14 + 1];
+							float drop = std::max({ y0, y1, y2 }) - std::min({ y0, y1, y2 });
+							tris++;
+							if (drop > worst) { worst = drop; worstAt = glm::vec3(w * glm::vec4(m.vertices[(size_t)m.indices[t] * 14], std::max({ y0, y1, y2 }), m.vertices[(size_t)m.indices[t] * 14 + 2], 1.0f)); }
+							if (drop > 1.5f) {
+								walls++;
+								if (shown < 5) { glm::vec3 pw = glm::vec3(w * glm::vec4(m.vertices[(size_t)m.indices[t] * 14], y0, m.vertices[(size_t)m.indices[t] * 14 + 2], 1.0f)); printf("[GIS]   water wall %.1f m at (%.1f %.1f %.1f) %s", drop, pw.x, pw.y, pw.z, o->GetName().c_str()); printf("%c", 10); shown++; }
+							}
+						}
+					}
+					printf("[GIS] lake triangles: %d, %d walls over 1.5 m (worst %.1f m at %.1f %.1f %.1f)", tris, walls, worst, worstAt.x, worstAt.y, worstAt.z);
+					printf("%c", 10);
+					if (walls > 0 && getenv("GI_WALLVIEW")) {	// The worst one, from 60 m away
+						glm::vec3 eye = worstAt + glm::vec3(-45.0f, 30.0f, -40.0f);
+						glm::vec3 dir = glm::normalize(worstAt - eye);
+						Camera c(eye, glm::vec3(0.0f, 1.0f, 0.0f), glm::degrees(std::atan2(dir.z, dir.x)), glm::degrees(std::asin(dir.y)), 5.0f, 0.5f);
+						camPos = c.getCameraPosition(); view = c.calculateViewMatrix();
+						taa.Invalidate(); fog.InvalidateHistory(); post.Invalidate(); viewSky.InvalidateHistory();
+						for (int f = 0; f < 120; f++) FullFrame();
+						SaveFull("wall");
+					}
+				}
+				// Terrain seams: the shared border rows of neighbouring chunk terrains
+				std::vector<GameObject*> ter;
+				for (auto* o : scene.GetObjects()) if (o->GetName().rfind("Plane_Chunk_", 0) == 0) ter.push_back(o);
+				std::map<std::pair<int, int>, std::vector<glm::vec3>> edge;
+				float seam = 0.0f; int seamN = 0, seamShown = 0;
+				for (auto* t : ter) {
+					const MeshData& m = t->GetCPUMeshData();
+					glm::mat4 w = t->GetWorldMatrix();
+					for (int v = 0; v < m.GetVertexCount(); v++) {
+						glm::vec3 p = glm::vec3(w * glm::vec4(m.vertices[(size_t)v * 14], m.vertices[(size_t)v * 14 + 1], m.vertices[(size_t)v * 14 + 2], 1.0f));
+						auto key = std::make_pair((int)std::lround(p.x * 4.0f), (int)std::lround(p.z * 4.0f));
+						auto& list = edge[key];
+						for (const auto& q : list) {
+							float gap = std::abs(q.y - p.y);
+							if (gap > 0.05f && seamShown < 12) { printf("[GIS]   seam %.2f m at (%.1f, %.1f): %s %.2f vs %.2f", gap, p.x, p.z, t->GetName().c_str(), p.y, q.y); printf("%c", 10); seamShown++; }
+							seam = std::max(seam, gap); seamN++;
+						}
+						list.push_back(p);
+					}
+				}
+				printf("[GIS] terrain seams: %d shared border vertices, worst height difference %.4f m", seamN, seam);
+				printf("%c", 10);
+				int lakes = 0, riverObjs = (int)rivers.size();
+				for (auto* o : scene.GetObjects()) if (o->GetName().rfind("Lake_Water", 0) == 0 && o->GetVisible()) lakes++;
+				printf("[GIS] water objects: %d rivers, %d lakes; world rivers %s", riverObjs, lakes, ChunkWorld::Get().WorldRiversActive() ? "on" : "off");
+				printf("%c", 10);
+			}
+			for (auto* o : scene.GetObjects()) {	// The terrains: what draws them
+				if (o->GetName().rfind("Plane", 0) != 0) continue;
+				Mesh* m = o->GetMesh(); Material* mt = o->GetMaterial();
+				printf("[GIS] terrain %s: visible %d mesh %p vao %u idx %d cpu %d mat %p shader %u tess %d (%.1f %.0f %.2f) layers %zu", o->GetName().c_str(), (int)o->GetVisible(), (void*)m, m ? m->GetVAO() : 0u, m ? (int)m->GetIndexCount() : 0, o->GetCPUMeshData().GetVertexCount(), (void*)mt, (mt && mt->GetShader()) ? mt->GetShader()->GetShaderID() : 0u, (int)o->GetUseTessellation(), o->GetTessLevel(), o->GetTessDistance(), o->GetTessDisplacementScale(), o->GetTextureLayers().size());
+				printf("%c", 10);
+				for (auto& L : o->GetTextureLayers()) { printf("[GIS]    layer tex %u (%s)", L.texture ? L.texture->GetTextureID() : 0u, L.texturePath.c_str()); printf("%c", 10); }
+			}
+			for (auto* g : scene.GetInstancedGroups()) {
+				glm::vec3 b0, b1; g->GetGroupBounds(b0, b1);
+				printf("[GIS] group %s: %u, bounds (%.0f %.0f %.0f) - (%.0f %.0f %.0f)", g->GetName().c_str(), g->GetTotalCount(), b0.x, b0.y, b0.z, b1.x, b1.y, b1.z);
+				printf("%c", 10);
+			}
+		}
+		{	// Walking away: every chunk unloaded at once (one Flush)
+			for (int id : ids) world.RequestUnload(id);
+			auto u0 = Clock::now(); world.Flush(scene); auto u1 = Clock::now();
+			FullFrame(); glFinish(); auto u2 = Clock::now();
+			printf("[GIS] unload %d chunks: %.1f ms, next frame %.1f ms, %zu objects, %zu groups", (int)ids.size(), Ms(u0, u1), Ms(u1, u2), scene.GetObjects().size(), scene.GetInstancedGroups().size());
+			printf("%c", 10);
+		}
+		if (GameObject* river = scene.FindObject("River_Water_467")) {	// The original river: untouched by the chunks
+			glm::vec3 b0, b1; river->GetWorldBounds(b0, b1);
+			printf("[GIS] original river: %d vertices, bounds (%.0f %.0f %.0f) - (%.0f %.0f %.0f)", river->GetCPUMeshData().GetVertexCount(), b0.x, b0.y, b0.z, b1.x, b1.y, b1.z);
+			printf("%c", 10);
+		}
+		world.End(scene);
+		gi.Shutdown(); taa.Shutdown();
+		return;
+	}
 	if (full && !getenv("GI_CAMS")) {	// The scene's own camera
 		for (int f = 0; f < 240; f++) FullFrame();
 		SaveFull("c0");
@@ -514,11 +820,40 @@ TEST_CASE("GI scenes")
 				best = 1e9;
 				char nm[16]; snprintf(nm, sizeof(nm), "c%d", k);
 				if (full) {
-					skyHistValid = false; taa.Invalidate(); fog.InvalidateHistory(); post.Invalidate();
-					for (int f = 0; f < 240; f++) FullFrame();
-					SaveFull(nm);
+					viewSky.InvalidateHistory(); taa.Invalidate(); fog.InvalidateHistory(); post.Invalidate();
+					const int settle = getenv("GI_SETTLE") ? atoi(getenv("GI_SETTLE")) : 240;
+					for (int f = 0; f < settle; f++) FullFrame();
+					if (!getenv("GI_NOSAVE")) SaveFull(nm);
+					if (const char* pf = getenv("GI_PROFILE")) Profile(nm, atoi(pf));
+					if (getenv("GI_DUMPPROBE") && renderer.GetCameraProbeID()) {	// The water's camera probe: 6 faces, rgb + alpha
+						const int P = 256;
+						std::vector<float> rgba((size_t)P * P * 4), rgb((size_t)P * P * 3), a((size_t)P * P * 3);
+						glBindTexture(GL_TEXTURE_CUBE_MAP, renderer.GetCameraProbeID());
+						for (int face = 0; face < 6; face++) {
+							glGetTexImage(GL_TEXTURE_CUBE_MAP_POSITIVE_X + face, 0, GL_RGBA, GL_FLOAT, rgba.data());
+							for (int i = 0; i < P * P; i++) { for (int c = 0; c < 3; c++) { rgb[i * 3 + c] = rgba[i * 4 + c]; a[i * 3 + c] = rgba[i * 4 + 3]; } }
+							char pn[512];
+							snprintf(pn, sizeof(pn), "%s/%s_%s_probe%d.pfm", outDir, tag, nm, face); SavePFM(pn, rgb, P, P);
+							snprintf(pn, sizeof(pn), "%s/%s_%s_probe%d_alpha.pfm", outDir, tag, nm, face); SavePFM(pn, a, P, P);
+						}
+						glBindTexture(GL_TEXTURE_CUBE_MAP, 0);
+					}
 					if (const char* seq = getenv("GI_SEQ")) {	// N consecutive frames after it: NAME_fJ_ldr
+						// GI_SEQMOVE "forward yaw": metres and degrees per frame (10 frames of it before the first one)
+						float forward = 0.0f, turn = 0.0f;
+						if (const char* mv = getenv("GI_SEQMOVE")) sscanf(mv, "%f %f", &forward, &turn);
+						auto Step = [&]() {
+							if (forward == 0.0f && turn == 0.0f) return;
+							yaw += turn;
+							x += forward * std::cos(glm::radians(yaw)); z += forward * std::sin(glm::radians(yaw));
+							Camera moved(glm::vec3(x, y, z), glm::vec3(0.0f, 1.0f, 0.0f), yaw, pitch, 5.0f, 0.5f);
+							camPos = moved.getCameraPosition();
+							view = moved.calculateViewMatrix();
+						};
+						if (getenv("GI_FREEZE")) { timeScale = 0.0f; for (int j = 0; j < 20; j++) FullFrame(); }
+						if (getenv("GI_SEQMOVE")) for (int j = 0; j < 10; j++) { Step(); FullFrame(); }
 						for (int j = 0; j < atoi(seq); j++) {
+							Step();
 							FullFrame();
 							char sn[32]; snprintf(sn, sizeof(sn), "%s_f%d_ldr", nm, j);
 							SaveTex(col, sn, W, H, false);

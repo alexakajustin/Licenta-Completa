@@ -33,6 +33,7 @@ out float vFadeFactor;
 uniform mat4 projection;
 uniform mat4 view;
 uniform vec4 clipPlane;
+#include "reflection_clip.glsl"
 
 // Interpolation
 vec2 interp2(vec2 a, vec2 b, vec2 c) {
@@ -66,7 +67,7 @@ void main()
 	// With tessellation active the TES is the last pre-raster stage, so it must write the
 	// clip distance itself (the VS value is discarded). Without this the water reflection
 	// pass doesn't clip terrain below the water plane.
-	gl_ClipDistance[0] = dot(vec4(FragPos, 1.0), clipPlane);
+	gl_ClipDistance[0] = ReflectionClipDistance(FragPos, clipPlane);
 
 	PrevFragPos = FragPos;
 	gl_Position = projection * view * vec4(FragPos, 1.0);

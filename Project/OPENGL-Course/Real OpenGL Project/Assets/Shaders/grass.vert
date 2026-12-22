@@ -19,6 +19,7 @@ uniform int useInstancing;
 
 uniform float time;
 uniform vec4 clipPlane;
+#include "reflection_clip.glsl"
 
 // The scene's wind (wind.glsl): blades bend with the gusts rolling over the field
 #include "wind.glsl"
@@ -41,7 +42,7 @@ void main()
 	vec3 prevNormal = worldNormal;
 	worldPos.xyz = WindGrass(rest, modelMatrix[3].xyz, bladeHeight, worldNormal);
 	PrevFragPos = WindGrassP(WindPrev(), rest, modelMatrix[3].xyz, bladeHeight, prevNormal);
-	gl_ClipDistance[0] = dot(worldPos, clipPlane);
+	gl_ClipDistance[0] = ReflectionClipDistance(worldPos.xyz, clipPlane);
 	gl_Position = projection * view * worldPos;
 	TexCoord = tex;
 	Normal = worldNormal;

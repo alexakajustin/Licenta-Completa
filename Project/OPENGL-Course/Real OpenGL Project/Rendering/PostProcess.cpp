@@ -10,6 +10,8 @@ void PostProcess::Init()
 	luminanceShader.CreateFromFiles("Assets/Shaders/volumetric_sky.vert", "Assets/Shaders/post_luminance.frag");
 	adaptShader.CreateFromFiles("Assets/Shaders/volumetric_sky.vert", "Assets/Shaders/post_adapt.frag");
 	tonemapShader.CreateFromFiles("Assets/Shaders/volumetric_sky.vert", "Assets/Shaders/post_tonemap.frag");
+	bloomDownShader.CreateFromFiles("Assets/Shaders/volumetric_sky.vert", "Assets/Shaders/post_bloom_down.frag");
+	bloomUpShader.CreateFromFiles("Assets/Shaders/volumetric_sky.vert", "Assets/Shaders/post_bloom_up.frag");
 
 	int levels = 1 + (int)std::floor(std::log2((float)LUM_SIZE));
 	glGenTextures(1, &lumTex);
@@ -44,9 +46,65 @@ void PostProcess::Shutdown()
 	glDeleteFramebuffers(2, adaptFBO);
 	glDeleteTextures(2, adaptTex);
 	if (scratch) glDeleteTextures(1, &scratch);
+	for (BloomLevel& level : bloom) { glDeleteFramebuffers(1, &level.fbo); glDeleteTextures(1, &level.texture); }
+	bloom.clear();
 	lumFBO = lumTex = scratch = 0;
 	adaptFBO[0] = adaptFBO[1] = adaptTex[0] = adaptTex[1] = 0;
 	scratchWidth = scratchHeight = 0;
+}
+
+GLuint PostProcess::RenderBloom(GLuint source, int width, int height, const GraphicsSettings& gs, const std::function<void()>& renderQuad)
+{
+	if (gs.bloomIntensity <= 0.0f || !bloomDownShader.GetShaderID() || !bloomUpShader.GetShaderID()) return 0;
+	const int w0 = std::max(width / 2, 1), h0 = std::max(height / 2, 1);
+	if (bloom.empty() || bloom[0].width != w0 || bloom[0].height != h0) {
+		for (BloomLevel& level : bloom) { glDeleteFramebuffers(1, &level.fbo); glDeleteTextures(1, &level.texture); }
+		bloom.clear();
+		for (int k = 0, w = w0, h = h0; k < BLOOM_LEVELS && (k == 0 || std::min(w, h) >= 2); k++, w = std::max(w / 2, 1), h = std::max(h / 2, 1)) {
+			BloomLevel level;
+			level.width = w; level.height = h;
+			glGenTextures(1, &level.texture);
+			glBindTexture(GL_TEXTURE_2D, level.texture);
+			glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA16F, w, h);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+			glGenFramebuffers(1, &level.fbo);
+			glBindFramebuffer(GL_FRAMEBUFFER, level.fbo);
+			glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, level.texture, 0);
+			bloom.push_back(level);
+		}
+	}
+
+	glActiveTexture(GL_TEXTURE0);
+	bloomDownShader.UseShader();
+	GLuint id = bloomDownShader.GetShaderID();
+	glUniform1i(glGetUniformLocation(id, "source"), 0);
+	for (size_t k = 0; k < bloom.size(); k++) {
+		glBindFramebuffer(GL_FRAMEBUFFER, bloom[k].fbo);
+		glViewport(0, 0, bloom[k].width, bloom[k].height);
+		glBindTexture(GL_TEXTURE_2D, k == 0 ? source : bloom[k - 1].texture);
+		glUniform1i(glGetUniformLocation(id, "first"), k == 0 ? 1 : 0);
+		glUniform2f(glGetUniformLocation(id, "texel"), 1.0f / (k == 0 ? width : bloom[k - 1].width), 1.0f / (k == 0 ? height : bloom[k - 1].height));
+		renderQuad();
+	}
+
+	bloomUpShader.UseShader();
+	id = bloomUpShader.GetShaderID();
+	glUniform1i(glGetUniformLocation(id, "source"), 0);
+	glUniform1f(glGetUniformLocation(id, "share"), std::clamp(gs.bloomSpread, 0.0f, 0.95f));
+	glEnable(GL_BLEND);
+	glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+	for (int k = (int)bloom.size() - 2; k >= 0; k--) {
+		glBindFramebuffer(GL_FRAMEBUFFER, bloom[k].fbo);
+		glViewport(0, 0, bloom[k].width, bloom[k].height);
+		glBindTexture(GL_TEXTURE_2D, bloom[k + 1].texture);
+		glUniform2f(glGetUniformLocation(id, "texel"), 1.0f / bloom[k + 1].width, 1.0f / bloom[k + 1].height);
+		renderQuad();
+	}
+	glDisable(GL_BLEND);
+	return bloom[0].texture;
 }
 
 void PostProcess::Apply(GLuint hdrSource, GLuint viewportTexture, GLuint viewportFBO, int width, int height,
@@ -115,7 +173,9 @@ void PostProcess::Apply(GLuint hdrSource, GLuint viewportTexture, GLuint viewpor
 		adaptValid = false;
 	}
 
-	// --- Exposure, tone mapping and sharpening into the viewport ---
+	const GLuint bloomTexture = RenderBloom(source, width, height, gs, renderQuad);
+
+	// --- Bloom, exposure, tone mapping and sharpening into the viewport ---
 	glBindFramebuffer(GL_FRAMEBUFFER, viewportFBO);
 	glViewport(0, 0, width, height);
 	tonemapShader.UseShader();
@@ -126,6 +186,10 @@ void PostProcess::Apply(GLuint hdrSource, GLuint viewportTexture, GLuint viewpor
 	glActiveTexture(GL_TEXTURE1);
 	glBindTexture(GL_TEXTURE_2D, adaptTex[adaptIndex]);
 	glUniform1i(glGetUniformLocation(id, "adapted"), 1);
+	glActiveTexture(GL_TEXTURE2);
+	glBindTexture(GL_TEXTURE_2D, bloomTexture);
+	glUniform1i(glGetUniformLocation(id, "bloomTexture"), 2);
+	glUniform1f(glGetUniformLocation(id, "bloomIntensity"), bloomTexture ? std::clamp(gs.bloomIntensity, 0.0f, 1.0f) : 0.0f);
 	glUniform1i(glGetUniformLocation(id, "autoExposure"), autoExposure ? 1 : 0);
 	glUniform1f(glGetUniformLocation(id, "exposureKey"), std::max(gs.exposureKey, 0.01f));
 	glUniform1f(glGetUniformLocation(id, "exposureStrength"), std::clamp(gs.exposureStrength, 0.0f, 1.0f));
@@ -135,6 +199,7 @@ void PostProcess::Apply(GLuint hdrSource, GLuint viewportTexture, GLuint viewpor
 	glUniform1f(glGetUniformLocation(id, "sharpness"), std::clamp(sharpness, 0.0f, 1.0f));
 	renderQuad();
 
+	glActiveTexture(GL_TEXTURE2); glBindTexture(GL_TEXTURE_2D, 0);
 	glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, 0);
 	glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, 0);
 	glActiveTexture((GLenum)oldActive);

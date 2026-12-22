@@ -56,6 +56,7 @@ uniform sampler2D theTexture;
 uniform DirectionalLight directionalLight;
 #include "cloud_shadow.glsl"     // Shadows of the volumetric clouds (Rendering/CloudShadows.h)
 #include "frame.glsl"            // Per-frame jitter / dither offset (Rendering/TemporalAA.h)
+#include "foliage_shade.glsl"    // autumn: the blades dry
 #include "gi.glsl"               // Ambient light from the global illumination probes
 
 // Motion vector (attachment 1 of the viewport; only plants moving in the wind enable it, see
@@ -309,10 +310,20 @@ void main()
     // Light transmitted through the blades: strongest looking toward the sun, so back-lit
     // tips glow at sunset. Roots get none (same model as foliage in shader.frag).
     vec3 albedo = texColor.rgb * gradientColor;
+    if (autumn > 0.0) {
+        // Grass dries in patches: straw on the poor and dry ones, green left where it is damp, and in
+        // each clump the tips first
+        float soil = ShadeNoise(FragPos.xz / 38.0 + 3.3) * 0.5 + ShadeNoise(FragPos.xz / 9.0 + 12.7) * 0.3 + noise * 0.2;
+        gLeafTurned = smoothstep(0.0, 1.0, autumn * 2.4 - 0.7 + (soil - 0.5) * 2.6 + (heightWgt - 0.5) * 0.5);
+        float hue = clamp(autumnHue + (soil - 0.5) * 0.9, 0.0, 1.0);
+        vec3 straw = mix(vec3(0.70, 0.60, 0.33), vec3(0.62, 0.40, 0.17), hue);
+        float light = dot(texColor.rgb, vec3(0.2126, 0.7152, 0.0722)) / 0.31 * mix(0.45, 1.0, heightWgt) * mix(0.85, 1.15, noise);
+        albedo = mix(albedo, straw * light, gLeafTurned);
+    }
     // Blades are much thinner than needle sprays, so they also transmit sideways light.
     float backLit = pow(max(dot(viewDir, -sunDir), 0.0), 6.0);
     float transmission = (0.3 * max(-dot(norm, sunDir), 0.0) + 0.6 * backLit) * heightWgt;
-	vec3 finalColor = albedo * totalLight + albedo * vec3(0.8, 1.6, 0.6) * sunIn * transmission;
+	vec3 finalColor = albedo * totalLight + albedo * LeafTransmission(vec3(0.8, 1.6, 0.6)) * sunIn * transmission;
 
 	// Selection highlight: additive yellow tint
 	float selectedVal = max(selectionTint, vIsSelected > 0.5 ? 1.0 : 0.0);
