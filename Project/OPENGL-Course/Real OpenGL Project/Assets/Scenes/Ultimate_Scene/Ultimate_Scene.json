@@ -15,6 +15,21 @@
     },
     "instancedGroups": [
         {
+            "instanceDataPath": "Ultimate_Scene_Scatter_Instanced_34056_Mossy_Rock_A_Mesh.inst",
+            "name": "Scatter_Instanced_34056_Mossy Rock A_Mesh",
+            "sourceObjectName": "Mossy Rock A"
+        },
+        {
+            "instanceDataPath": "Ultimate_Scene_Scatter_Instanced_34056_Mossy_Rock_B_Mesh.inst",
+            "name": "Scatter_Instanced_34056_Mossy Rock B_Mesh",
+            "sourceObjectName": "Mossy Rock B"
+        },
+        {
+            "instanceDataPath": "Ultimate_Scene_Scatter_Instanced_34056_Mossy_Rock_C_Mesh.inst",
+            "name": "Scatter_Instanced_34056_Mossy Rock C_Mesh",
+            "sourceObjectName": "Mossy Rock C"
+        },
+        {
             "instanceDataPath": "Ultimate_Scene_Scatter_Instanced_8570_Cedar_A_Bark.inst",
             "name": "Scatter_Instanced_8570_Cedar A_Bark",
             "sourceObjectName": "Cedar A"
@@ -120,7 +135,7 @@
     ],
     "nodeGraphs": {
         "activeTabIndex": 0,
-        "nextId": 34053,
+        "nextId": 34792,
         "tabs": [
             {
                 "graph": {
@@ -144,9 +159,29 @@
                             "end": 8403,
                             "id": 8407,
                             "start": 8378
+                        },
+                        {
+                            "end": 34059,
+                            "id": 34061,
+                            "start": 34055
+                        },
+                        {
+                            "end": 34058,
+                            "id": 34065,
+                            "start": 34064
+                        },
+                        {
+                            "end": 34058,
+                            "id": 34069,
+                            "start": 34068
+                        },
+                        {
+                            "end": 34058,
+                            "id": 34073,
+                            "start": 34072
                         }
                     ],
-                    "nextId": 34053,
+                    "nextId": 34792,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -221,7 +256,7 @@
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 236.60000610351563,
+                                    "heightMax": 236.60000610351562,
                                     "heightMin": 235.3000030517578,
                                     "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
@@ -312,6 +347,7 @@
                                 "mesh": 8377,
                                 "minLakeArea": 32668,
                                 "riverWaterOffset": 8383,
+                                "rockAmount": 34102,
                                 "smoothPasses": 8385,
                                 "sourceArea": 32667,
                                 "springCount": 8379
@@ -322,7 +358,8 @@
                             "minLakeArea": 0.25,
                             "network": 1,
                             "out": {
-                                "mesh": 8378
+                                "mesh": 8378,
+                                "rocks": 34055
                             },
                             "owned": {
                                 "groups": [],
@@ -332,6 +369,7 @@
                                 ]
                             },
                             "riverWaterOffset": 0.004999999888241291,
+                            "rockAmount": 1.0,
                             "smoothPasses": 8,
                             "sourceArea": 5.0,
                             "springCount": 8,
@@ -398,6 +436,196 @@
                             "title": "Mesh Output",
                             "type": "mesh_output",
                             "updateMesh": true
+                        },
+                        {
+                            "alignToNormal": true,
+                            "deletionVolumes": [],
+                            "editorPos": [
+                                1577.0,
+                                71.90000915527344
+                            ],
+                            "id": 34056,
+                            "in": {
+                                "alignToNormal": 34057,
+                                "objects": 34058,
+                                "points": 34059,
+                                "seed": 34060
+                            },
+                            "out": {},
+                            "owned": {
+                                "groups": [
+                                    "Scatter_Instanced_34056_Mossy Rock A_Mesh",
+                                    "Scatter_Instanced_34056_Mossy Rock B_Mesh",
+                                    "Scatter_Instanced_34056_Mossy Rock C_Mesh"
+                                ],
+                                "objects": [
+                                    "Scatter_Group_34056_Mossy Rock A",
+                                    "Scatter_Group_34056_Mossy Rock B",
+                                    "Scatter_Group_34056_Mossy Rock C"
+                                ]
+                            },
+                            "seed": 4711,
+                            "title": "Spawn Instances",
+                            "type": "spawn_instances"
+                        },
+                        {
+                            "cachedMatColor": [
+                                1.0,
+                                1.0,
+                                1.0
+                            ],
+                            "cachedMatOffset": [
+                                0.0,
+                                0.0
+                            ],
+                            "cachedMatShininess": 8.0,
+                            "cachedMatSpecular": 0.05000000074505806,
+                            "cachedMatTiling": [
+                                1.0,
+                                1.0
+                            ],
+                            "cachedModelPath": "Assets\\Models\\Ultimate_Scene\\rock_moss_set_01\\us_rock_a.gltf",
+                            "cachedNormalMapPath": "",
+                            "cachedPosition": [
+                                450.9201354980469,
+                                200.3030548095703,
+                                -290.290771484375
+                            ],
+                            "cachedPrimitiveType": "",
+                            "cachedRotation": [
+                                0.0,
+                                0.0,
+                                0.0
+                            ],
+                            "cachedScale": [
+                                1.0,
+                                1.0,
+                                1.0
+                            ],
+                            "cachedTextureLayers": [],
+                            "cachedTexturePath": "",
+                            "editorPos": [
+                                1217.0,
+                                111.90000915527344
+                            ],
+                            "forceOriginalPrimitive": true,
+                            "hasCachedMaterial": true,
+                            "id": 34062,
+                            "in": {},
+                            "out": {
+                                "mesh": 34063,
+                                "object": 34064
+                            },
+                            "planeCells": 512,
+                            "selectedName": "Mossy Rock A",
+                            "title": "Scene Object",
+                            "type": "scene_object"
+                        },
+                        {
+                            "cachedMatColor": [
+                                1.0,
+                                1.0,
+                                1.0
+                            ],
+                            "cachedMatOffset": [
+                                0.0,
+                                0.0
+                            ],
+                            "cachedMatShininess": 8.0,
+                            "cachedMatSpecular": 0.05000000074505806,
+                            "cachedMatTiling": [
+                                1.0,
+                                1.0
+                            ],
+                            "cachedModelPath": "Assets\\Models\\Ultimate_Scene\\rock_moss_set_01\\us_rock_b.gltf",
+                            "cachedNormalMapPath": "",
+                            "cachedPosition": [
+                                450.9201354980469,
+                                200.3030548095703,
+                                -290.290771484375
+                            ],
+                            "cachedPrimitiveType": "",
+                            "cachedRotation": [
+                                0.0,
+                                0.0,
+                                0.0
+                            ],
+                            "cachedScale": [
+                                1.0,
+                                1.0,
+                                1.0
+                            ],
+                            "cachedTextureLayers": [],
+                            "cachedTexturePath": "",
+                            "editorPos": [
+                                1217.0,
+                                331.9000244140625
+                            ],
+                            "forceOriginalPrimitive": true,
+                            "hasCachedMaterial": true,
+                            "id": 34066,
+                            "in": {},
+                            "out": {
+                                "mesh": 34067,
+                                "object": 34068
+                            },
+                            "planeCells": 512,
+                            "selectedName": "Mossy Rock B",
+                            "title": "Scene Object",
+                            "type": "scene_object"
+                        },
+                        {
+                            "cachedMatColor": [
+                                1.0,
+                                1.0,
+                                1.0
+                            ],
+                            "cachedMatOffset": [
+                                0.0,
+                                0.0
+                            ],
+                            "cachedMatShininess": 8.0,
+                            "cachedMatSpecular": 0.05000000074505806,
+                            "cachedMatTiling": [
+                                1.0,
+                                1.0
+                            ],
+                            "cachedModelPath": "Assets\\Models\\Ultimate_Scene\\rock_moss_set_02\\us_rock_c.gltf",
+                            "cachedNormalMapPath": "",
+                            "cachedPosition": [
+                                450.9201354980469,
+                                200.3030548095703,
+                                -290.290771484375
+                            ],
+                            "cachedPrimitiveType": "",
+                            "cachedRotation": [
+                                0.0,
+                                0.0,
+                                0.0
+                            ],
+                            "cachedScale": [
+                                1.0,
+                                1.0,
+                                1.0
+                            ],
+                            "cachedTextureLayers": [],
+                            "cachedTexturePath": "",
+                            "editorPos": [
+                                1217.0,
+                                551.9000244140625
+                            ],
+                            "forceOriginalPrimitive": true,
+                            "hasCachedMaterial": true,
+                            "id": 34070,
+                            "in": {},
+                            "out": {
+                                "mesh": 34071,
+                                "object": 34072
+                            },
+                            "planeCells": 512,
+                            "selectedName": "Mossy Rock C",
+                            "title": "Scene Object",
+                            "type": "scene_object"
                         }
                     ],
                     "version": 2
@@ -498,7 +726,7 @@
                             "start": 8511
                         }
                     ],
-                    "nextId": 34053,
+                    "nextId": 34792,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -573,7 +801,7 @@
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 236.60000610351563,
+                                    "heightMax": 236.60000610351562,
                                     "heightMin": 235.3000030517578,
                                     "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
@@ -1041,7 +1269,7 @@
                             "comparison": 1,
                             "editorPos": [
                                 684.75146484375,
-                                555.4214477539063
+                                555.4214477539062
                             ],
                             "id": 5078,
                             "in": {
@@ -1413,7 +1641,7 @@
                             "start": 20151
                         }
                     ],
-                    "nextId": 34053,
+                    "nextId": 34792,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -1488,7 +1716,7 @@
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 236.60000610351563,
+                                    "heightMax": 236.60000610351562,
                                     "heightMin": 235.3000030517578,
                                     "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
@@ -1586,7 +1814,7 @@
                             "count": 40000,
                             "editorPos": [
                                 361.0,
-                                -989.1001586914063
+                                -989.1001586914062
                             ],
                             "id": 5104,
                             "in": {
@@ -1817,7 +2045,7 @@
                             "comparison": 0,
                             "editorPos": [
                                 1132.0,
-                                -784.9002075195313
+                                -784.9002075195312
                             ],
                             "id": 5150,
                             "in": {
@@ -1956,7 +2184,7 @@
                             "comparison": 1,
                             "editorPos": [
                                 813.0,
-                                -532.5003051757813
+                                -532.5003051757812
                             ],
                             "id": 5177,
                             "in": {
@@ -2501,7 +2729,7 @@
                             "comparison": 0,
                             "editorPos": [
                                 1132.0,
-                                821.8999633789063
+                                821.8999633789062
                             ],
                             "id": 5282,
                             "in": {
@@ -2616,7 +2844,7 @@
                             "deletionVolumes": [],
                             "editorPos": [
                                 2055.0,
-                                18.300003051757813
+                                18.300003051757812
                             ],
                             "id": 8929,
                             "in": {
@@ -2964,7 +3192,7 @@
                             "start": 9067
                         }
                     ],
-                    "nextId": 34053,
+                    "nextId": 34792,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -3039,7 +3267,7 @@
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 236.60000610351563,
+                                    "heightMax": 236.60000610351562,
                                     "heightMin": 235.3000030517578,
                                     "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
@@ -3812,7 +4040,7 @@
                             "start": 20176
                         }
                     ],
-                    "nextId": 34053,
+                    "nextId": 34792,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -3887,7 +4115,7 @@
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 236.60000610351563,
+                                    "heightMax": 236.60000610351562,
                                     "heightMin": 235.3000030517578,
                                     "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
@@ -4285,7 +4513,7 @@
                     "breakRepetition": true,
                     "displacementMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_disp_4k.jpg",
                     "displacementScale": 0.05000000074505806,
-                    "heightMax": 236.60000610351563,
+                    "heightMax": 236.60000610351562,
                     "heightMin": 235.3000030517578,
                     "invert": true,
                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
@@ -4392,7 +4620,7 @@
                     112.28919219970703
                 ],
                 "rotation": [
-                    -0.0,
+                    0.0,
                     0.0,
                     0.0
                 ],
@@ -5811,28 +6039,28 @@
                     1.0,
                     1.0
                 ],
-                "material_foamDistance": 0.30000001192092896,
-                "material_fresnelPower": 1.0,
-                "material_normalStrength": 0.02500000037252903,
+                "material_foamDistance": 0.3,
+                "material_fresnelPower": 3.4,
+                "material_normalStrength": 0.05,
                 "material_shininessOverride": 256.0,
                 "material_specularIntensityOverride": 3.0,
                 "material_waterColorDeep": [
-                    0.2673267126083374,
-                    0.2673267126083374,
-                    0.2673267126083374,
-                    0.9490000009536743
+                    0.01,
+                    0.018,
+                    0.014,
+                    0.949
                 ],
                 "material_waterColorShallow": [
-                    0.20468580722808838,
-                    0.2308424413204193,
-                    0.23762375116348267,
-                    0.7020000219345093
+                    0.038,
+                    0.048,
+                    0.035,
+                    0.702
                 ],
-                "material_waterDepthScale": 0.30000001192092896,
+                "material_waterDepthScale": 0.3,
                 "material_waterNormalMap": "Assets/Textures/Water/normal.png",
-                "material_waveScale": 1.0,
-                "material_waveSpeed": 0.8899999856948853,
-                "material_waveStrength": 5.489999771118164,
+                "material_waveScale": 0.74,
+                "material_waveSpeed": 1.0,
+                "material_waveStrength": 0.06,
                 "shader_frag": "Assets/Shaders/river.frag",
                 "shader_tcs": "Assets/Shaders/river.tcs",
                 "shader_tes": "Assets/Shaders/river.tes",
@@ -5895,29 +6123,31 @@
                     1.0,
                     1.0
                 ],
-                "material_foamDistance": 0.30000001192092896,
-                "material_fresnelPower": 4.0,
-                "material_normalStrength": 0.05000000074505806,
+                "material_foamDistance": 0.3,
+                "material_fresnelPower": 3.4,
+                "material_normalStrength": 0.05,
                 "material_shininessOverride": 256.0,
                 "material_specularIntensityOverride": 3.0,
                 "material_waterColorDeep": [
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.9490000009536743
+                    0.01,
+                    0.018,
+                    0.014,
+                    0.949
                 ],
                 "material_waterColorShallow": [
-                    0.3564356565475464,
-                    0.3564356565475464,
-                    0.3564356565475464,
-                    0.7020000219345093
+                    0.038,
+                    0.048,
+                    0.035,
+                    0.702
                 ],
-                "material_waterDepthScale": 0.30000001192092896,
+                "material_waterDepthScale": 0.3,
                 "material_waterNormalMap": "Assets/Textures/Water/normal.png",
-                "material_waveScale": 0.7400000095367432,
+                "material_waveScale": 0.74,
                 "material_waveSpeed": 1.0,
-                "material_waveStrength": 0.05999999865889549,
+                "material_waveStrength": 0.06,
                 "shader_frag": "Assets/Shaders/water.frag",
+                "shader_tcs": "Assets/Shaders/water.tcs",
+                "shader_tes": "Assets/Shaders/water.tes",
                 "shader_vert": "Assets/Shaders/water.vert"
             },
             "modelPath": "",
@@ -6298,6 +6528,90 @@
                     380.0,
                     235.0,
                     -60.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            }
+        },
+        {
+            "inheritScale": true,
+            "isVisible": true,
+            "modelPath": "",
+            "name": "Scatter_Group_34056_Mossy Rock A",
+            "normalMapPath": "",
+            "parent": "",
+            "parentIndex": -1,
+            "primitiveType": "",
+            "texturePath": "",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            }
+        },
+        {
+            "inheritScale": true,
+            "isVisible": true,
+            "modelPath": "",
+            "name": "Scatter_Group_34056_Mossy Rock B",
+            "normalMapPath": "",
+            "parent": "",
+            "parentIndex": -1,
+            "primitiveType": "",
+            "texturePath": "",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "rotation": [
+                    0.0,
+                    0.0,
+                    0.0
+                ],
+                "scale": [
+                    1.0,
+                    1.0,
+                    1.0
+                ]
+            }
+        },
+        {
+            "inheritScale": true,
+            "isVisible": true,
+            "modelPath": "",
+            "name": "Scatter_Group_34056_Mossy Rock C",
+            "normalMapPath": "",
+            "parent": "",
+            "parentIndex": -1,
+            "primitiveType": "",
+            "texturePath": "",
+            "transform": {
+                "position": [
+                    0.0,
+                    0.0,
+                    0.0
                 ],
                 "rotation": [
                     0.0,

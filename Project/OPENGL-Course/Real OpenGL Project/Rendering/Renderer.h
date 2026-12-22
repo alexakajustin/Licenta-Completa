@@ -168,6 +168,10 @@ public:
 
 	// The scene's wind (Wind.h): once per frame, before any pass draws
 	void UpdateWind(const GraphicsSettings* gs, float deltaTime) { wind.Update(gs, deltaTime); }
+	// The clock of the frame about to be drawn (seconds): wind, waves and clouds stand at the same
+	// moment in all its passes (the shadow of a blade of grass, its mirror image, the blade itself)
+	void SetFrameTime(float seconds) { frameTime = seconds; }
+	float FrameTime() const;
 	const WindSystem& GetWind() const { return wind; }
 
 	GLuint GetProceduralSkyTextureID() const { return proceduralSkyTextureId; }
@@ -211,6 +215,7 @@ public:
 
 private:
 	WindSystem wind;
+	float frameTime = -1.0f;	// SetFrameTime (not told: the clock itself)
 	Shader mainShader;
 	Shader directionalShadowShader;
 	Shader omniShadowShader;

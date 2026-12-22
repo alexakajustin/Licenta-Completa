@@ -55,7 +55,7 @@ public:
 	struct Point { glm::vec2 pos; float water = 0, width = 0, depth = 0, flow = 0; int lake = -1; };
 	struct River
 	{
-		std::vector<Point> points;     // World xz, ~4 m apart
+		std::vector<Point> points;     // World xz, ~2 m apart
 		bool merged = false;           // Ends where it joins a bigger river
 		int endLake = -1;              // Ends in this lake (index into the gathered lakes), -1: none
 	};

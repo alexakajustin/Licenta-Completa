@@ -496,13 +496,20 @@ void WorldRivers::Gather(glm::vec2 rmin, glm::vec2 rmax, std::vector<River>& riv
 		for (size_t i = 0; i + 1 < n; i++)
 		{
 			glm::vec2 p0 = pos[i > 0 ? i - 1 : 0], p1 = pos[i], p2 = pos[i + 1], p3 = pos[std::min(i + 2, n - 1)];
-			int pieces = std::max(1, (int)std::ceil(glm::length(p2 - p1) / 4.0f));
+			const float span = glm::length(p2 - p1);
+			int pieces = std::max(1, (int)std::ceil(span / 2.0f));
+			// The water goes down in steps, a pool and a chute between two nodes (RiverChannel.h: no
+			// river is a ramp); where the chute lies is the node's own, so every chunk has the same
+			const float chute = glm::clamp(std::max(8.0f, 2.5f * (water[i] - water[i + 1])) / std::max(span, 1.0f), 0.3f, 1.0f);
+			const uint32_t h = (uint32_t)(chain[i] ^ (chain[i] >> 32)) * 2654435761u;
+			const float top = (1.0f - chute) * (float)(h >> 16) / 65536.0f;
 			for (int k = 0; k < pieces; k++)
 			{
 				float t = (float)k / (float)pieces;
 				Point pt;
 				pt.pos = CatmullRom(p0, p1, p2, p3, t);
-				pt.water = glm::mix(water[i], water[i + 1], t);
+				const float c = glm::clamp((t - top) / chute, 0.0f, 1.0f);
+				pt.water = glm::mix(water[i], water[i + 1], c * c * (3.0f - 2.0f * c));
 				pt.width = glm::mix(width[i], width[i + 1], t);
 				pt.depth = glm::mix(depth[i], depth[i + 1], t);
 				pt.flow = glm::mix(flow[i], flow[i + 1], t);

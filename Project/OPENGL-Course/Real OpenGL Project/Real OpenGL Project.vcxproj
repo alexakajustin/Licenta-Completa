@@ -246,6 +246,7 @@
     <ClCompile Include="Lighting\PointLight.cpp" />
     <ClCompile Include="Rendering\PrimitiveGenerator.cpp" />
     <ClCompile Include="Rendering\Renderer.cpp" />
+    <ClCompile Include="Procedural\RiverChannel.cpp" />
     <ClCompile Include="Procedural\RiverNode.cpp" />
     <ClCompile Include="Scene\Player.cpp" />
     <ClCompile Include="Scene\SceneManager.cpp" />
@@ -302,6 +303,7 @@
     <ClCompile Include="Tests\ResourceTests.cpp" />
     <ClCompile Include="Tests\ScriptEditorTests.cpp" />
     <ClCompile Include="Tests\ChunkWorldTests.cpp" />
+    <ClCompile Include="Tests\RiverChannelTests.cpp" />
     <ClCompile Include="Tests\WorldRiversTests.cpp" />
     <ClCompile Include="Tests\LandscapeTests.cpp" />
     <ClCompile Include="Tests\PhysicsAudioTests.cpp" />
@@ -706,6 +708,7 @@
     <ClInclude Include="Nodes\Math\ProximityFilterNode.h" />
     <ClInclude Include="Procedural\TerrainLayerMaskNode.h" />
     <ClInclude Include="Scene\Planet.h" />
+    <ClInclude Include="Procedural\RiverChannel.h" />
     <ClInclude Include="Procedural\RiverNode.h" />
     <ClInclude Include="Scene\UndoManager.h" />
     <ClInclude Include="Scene\UndoActions.h" />

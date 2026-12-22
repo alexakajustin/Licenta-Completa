@@ -1,0 +1,3 @@
+#version 400 core
+// Lakes and any other water plane
+#include "water_tess_eval.glsl"

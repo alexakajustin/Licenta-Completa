@@ -1,5 +1,6 @@
 #include "Procedural/RiverNode.h"
 #include "Procedural/FlowRouting.h"
+#include "Procedural/RiverChannel.h"
 #include "imgui.h"
 #include "Scene/SceneManager.h"
 #include "Scene/GameObject.h"
@@ -19,6 +20,7 @@ RiverNode::RiverNode(NodeGraph& graph) : GraphNode(graph)
 {
 	AddInput(PinType::Mesh, "Mesh", "mesh");
 	AddOutput(PinType::Mesh, "Mesh", "mesh");
+	AddOutput(PinType::Points, "Rocks", "rocks");
 
 	springCount = 8;
 	maxSteps = 1500;
@@ -42,6 +44,8 @@ RiverNode::RiverNode(NodeGraph& graph) : GraphNode(graph)
 	AddFloat("riverWaterOffset", "River offset", &riverWaterOffset, 0.01f, -10.0f, 10.0f).Legacy("waterOffset");
 	AddFloat("lakeWaterOffset", "Lake offset", &lakeWaterOffset, 0.01f, -10.0f, 10.0f).Legacy("waterOffset");
 	AddInt("smoothPasses", "Smooth passes", &smoothPasses, 0.1f, 0, 30).Tip("Smoothing of the carved ground, in passes on a 512-cell terrain (a finer one: as many as reach as far)");
+	AddFloat("rockAmount", "Rocks", &rockAmount, 0.01f, 0.0f, 4.0f, "%.2f").Tip("How many points the Rocks output has: boulders in the rapids, stones along the banks, a few in the pools.\n"
+		"Spawn Instances puts rocks on them. A point's scale is the stone's height in metres: use models about 1 m tall");
 	AddFloat("lakeDepth", "Lake depth", &lakeDepth, 0.1f, 0.0f, 50.0f, "%.1f m").Section("Lakes")
 		.Tip("Depth of each lake away from its shore (the bed is dug out). The lake's extent follows the terrain up to its outlet.");
 }
@@ -50,6 +54,7 @@ void RiverNode::Execute(NodeContext& ctx)
 {
 	const NodeValue& input = In("mesh");
 	if (input.mesh.Empty()) return;
+	Out(1, NodeValue::FromPoints(TransformList()));     // The stones, once there are rivers
 	auto progress = [&](float pct, const std::string& msg) { ctx.Progress(pct, msg); };
 
 	// The endless world brings its own rivers (ChunkWorld carves them after erosion): pass through
@@ -72,7 +77,7 @@ void RiverNode::Execute(NodeContext& ctx)
 	glm::vec3 terrainScale = input.mesh.scale;
 
 	// World size of one grid cell (the terrain's scale is baked into the vertices)
-	const float cellMetres = std::max(std::abs(data.vertices[14] - data.vertices[0]), 1e-4f);
+	const float cellMetres = std::max(std::abs(data.vertices[(size_t)(gridRes - 1) * 14] - data.vertices[0]) / (float)std::max(gridRes - 1, 1), 1e-4f);
 	auto H = [&](int i) { return data.vertices[i * 14 + 1]; };
 
 	// The node's grid-based constants (reaches in cells, smoothing passes) are tuned on a 512-cell
@@ -550,275 +555,214 @@ void RiverNode::Execute(NodeContext& ctx)
 		digLakeBed(lakePixels, waterLevel);
 	}
 
-	// height: the top of the channel's banks; the water stands half the channel's depth below it,
-	// the bed a full depth. width: half the channel's width (m)
-	// (SplinePoint / RiverPath: RiverNode.h)
-	// The flow accumulation (cells) at which a river has its base width and depth
-	// (Drainage: a square kilometre of ground)
-	const float FULL_FLOW = natural ? 1.0e6f / (cellMetres * cellMetres) : HEAD * 60.0f;
-	std::vector<RiverPath> fineRivers;
-
+	// 4. The rivers' courses, from their mouths up (a river's level is known before its tributaries
+	// need it): each a line down its valley, sized by the water it gathers, its level a staircase of
+	// pools and chutes (RiverChannel)
+	const float FULL_FLOW = natural ? 1.0e6f / (cellMetres * cellMetres) : HEAD * 60.0f; // Cells draining into a river of base width and depth
+	const glm::vec2 origin(data.vertices[0], data.vertices[2]);
 	auto clampGrid = [&](int v) { return std::max(0, std::min(v, gridRes - 1)); };
-	auto catmullRom = [](glm::vec2 p0, glm::vec2 p1, glm::vec2 p2, glm::vec2 p3, float t) -> glm::vec2 {
-		float t2 = t * t, t3 = t2 * t;
-		return 0.5f * ((2.0f * p1) + (-p0 + p2) * t + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * t2 + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * t3);
+	auto cellAt = [&](glm::vec2 m) {
+		const glm::vec2 q = (m - origin) / cellMetres;
+		return clampGrid((int)std::lround(q.y)) * gridRes + clampGrid((int)std::lround(q.x));
 	};
+	auto sampleAt = [&](const std::vector<float>& field, glm::vec2 m) {
+		const glm::vec2 q = glm::clamp((m - origin) / cellMetres, glm::vec2(0.0f), glm::vec2((float)(gridRes - 1)));
+		const int x = std::min((int)q.x, gridRes - 2), z = std::min((int)q.y, gridRes - 2);
+		const float tx = q.x - (float)x, tz = q.y - (float)z;
+		return glm::mix(glm::mix(field[z * gridRes + x], field[z * gridRes + x + 1], tx),
+			glm::mix(field[(z + 1) * gridRes + x], field[(z + 1) * gridRes + x + 1], tx), tz);
+	};
+	auto smooth01 = [](float t) { t = glm::clamp(t, 0.0f, 1.0f); return t * t * (3.0f - 2.0f * t); };
 
+	std::vector<RiverCourse> rivers;
 	for (size_t pathIndex = 0; pathIndex < riverPaths.size(); pathIndex++) {
-		auto& path = riverPaths[pathIndex];
+		const auto& path = riverPaths[pathIndex];
 		if (path.size() < 2) continue;
 		const PathEnds ends = pathIndex < riverEnds.size() ? riverEnds[pathIndex] : PathEnds();
-		std::vector<glm::vec2> coarsePath;
-		std::vector<float> coarseVolume;
-		for (size_t pi = 0; pi < path.size(); pi++) {
-			coarsePath.push_back(glm::vec2((float)path[pi].x, (float)path[pi].z));
-			int idx = clampGrid(path[pi].z) * gridRes + clampGrid(path[pi].x);
-			coarseVolume.push_back((float)std::max(1, flowVolume[idx]));
+		const uint32_t seed = (uint32_t)(path.back().z * gridRes + path.back().x) * 2654435761u + 77u;
+
+		// Its line: the drainage's steps, rounded off
+		RiverCourse course(path.size());
+		for (size_t i = 0; i < path.size(); i++) course[i].pos = origin + glm::vec2((float)path[i].x, (float)path[i].z) * cellMetres;
+		for (int pass = scaledPasses(14); pass > 0; pass--) {
+			std::vector<glm::vec2> was(course.size());
+			for (size_t i = 0; i < course.size(); i++) was[i] = course[i].pos;
+			for (size_t i = 1; i + 1 < course.size(); i++) course[i].pos = (was[i - 1] + was[i] + was[i + 1]) / 3.0f;
 		}
-		const int pathPasses = scaledPasses(10);
-		for (int s = 0; s < pathPasses; s++) {
-			for (size_t i = 1; i < coarsePath.size() - 1; i++) coarsePath[i] = (coarsePath[i - 1] + coarsePath[i] + coarsePath[i + 1]) / 3.0f;
+		course = RiverChannel::Resample(course, 1.0f);
+		const size_t n = course.size();
+		if (n < 20) continue;
+
+		// Size, from the water gathered upstream: wider and deeper as the valley's water joins
+		// (width ~ Q^0.5, depth ~ Q^0.4: hydraulic geometry, Leopold & Maddock 1953), never
+		// narrower downstream
+		float grown = 0.0f;
+		std::vector<float> width(n), depth(n);
+		for (size_t i = 0; i < n; i++) {
+			const int c = cellAt(course[i].pos), cx = c % gridRes, cz = c / gridRes;
+			float a = 0.0f;
+			for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) a = std::max(a, accumulation[clampGrid(cz + dz) * gridRes + clampGrid(cx + dx)]);
+			grown = std::max(grown, a);
+			const float q = grown / FULL_FLOW;
+			width[i] = baseWidth * glm::clamp(std::sqrt(q), 0.05f, natural ? 2.5f : 1.6f);
+			depth[i] = baseDepth * glm::clamp(std::pow(q, 0.4f), 0.12f, natural ? 2.0f : 1.5f);
 		}
-
-		int lakeHitIdx = -1; float lakeLevel = -1.0f;
-		for (size_t i = ends.fromLake > 0 ? (size_t)ends.fromLake + 1 : 0; i < coarsePath.size(); i++) { // The lake it runs into, not the one it leaves
-			int gx = clampGrid((int)coarsePath[i].x); int gz = clampGrid((int)coarsePath[i].y);
-			if (lakeMask[gz * gridRes + gx]) { lakeHitIdx = (int)i; lakeLevel = lakeWaterLevel[gz * gridRes + gx]; break; }
+		// The last of the way it runs over the ground of the river it joins: that one's water, not its own
+		if (ends.joins) for (size_t i = n - 1 - std::min(n / 3, (size_t)40), k = i; i < n; i++) { width[i] = std::min(width[i], width[k] * 1.1f); depth[i] = std::min(depth[i], depth[k] * 1.1f); }
+		for (int pass = 0; pass < 60; pass++) for (size_t i = 1; i + 1 < n; i++) {
+			width[i] = (width[i - 1] + 2.0f * width[i] + width[i + 1]) * 0.25f;
+			depth[i] = (depth[i - 1] + 2.0f * depth[i] + depth[i + 1]) * 0.25f;
 		}
+		// Never narrower than the terrain can hold: a channel under ~1.6 grid cells across has no
+		// vertex inside it, so the ground could not dip under the water
+		const float narrowest = 0.8f * cellMetres;
+		for (size_t i = 0; i < n; i++) { course[i].width = std::max(width[i], narrowest); course[i].depth = std::max(depth[i], 0.3f); }
 
-		if (coarsePath.size() < 2) continue;
+		// It swings within its valley, but not at its ends nor in a lake
+		auto inLake = [&](size_t i) { return (bool)lakeMask[cellAt(course[i].pos)]; };
+		std::vector<float> pinned(n, 0.0f);
+		for (size_t i = 0; i < n; i++) {
+			pinned[i] = 1.0f - smooth01(std::min((float)i, (float)(n - 1 - i)) / 30.0f);
+			if (inLake(i)) for (size_t k = i > 25 ? i - 25 : 0; k <= std::min(i + 25, n - 1); k++)
+				pinned[k] = std::max(pinned[k], 1.0f - smooth01(std::abs((float)k - (float)i) / 25.0f));
+		}
+		RiverChannel::Meander(course, [&](glm::vec2 m) { return sampleAt(originalHeights, m); }, pinned, seed);
 
-		const int subdivisions = 12;
-		std::vector<SplinePoint> finePath;
-		for (size_t seg = 0; seg < coarsePath.size() - 1; seg++) {
-			int i0 = (int)std::max((int)seg - 1, 0); int i1 = (int)seg;
-			int i2 = (int)std::min(seg + 1, coarsePath.size() - 1); int i3 = (int)std::min(seg + 2, coarsePath.size() - 1);
-
-			for (int sub = 0; sub < subdivisions; sub++) {
-				float t = (float)sub / (float)subdivisions;
-				glm::vec2 pt = catmullRom(coarsePath[i0], coarsePath[i1], coarsePath[i2], coarsePath[i3], t);
-				float vol = glm::mix(coarseVolume[i1], coarseVolume[i2], t);
-				int gx = clampGrid((int)pt.x); int gz = clampGrid((int)pt.y);
-				float lvl = -1.0f;
-				if (lakeHitIdx >= 0 && (int)seg + 1 >= lakeHitIdx && lakeMask[gz * gridRes + gx]) lvl = lakeLevel;
-				finePath.push_back({ pt, vol, lvl, 0.0f });
+		// A tributary ends on the river it joins, a little downstream of where its valley meets it
+		// (it bends with that river's current)
+		const RiverCourse* parent = nullptr;
+		size_t joint = 0;
+		if (ends.joins && !inLake(n - 1)) {
+			float best = 10.0f * gridScale * cellMetres;
+			for (const RiverCourse& other : rivers) for (size_t k = 0; k < other.size(); k++) {
+				const float d = glm::length(other[k].pos - course[n - 1].pos);
+				if (d < best) { best = d; parent = &other; joint = k; }
 			}
-		}
-		glm::vec2 pt = coarsePath.back();
-		int gx = clampGrid((int)pt.x); int gz = clampGrid((int)pt.y);
-		float lvl = -1.0f; if (lakeHitIdx >= 0 && lakeMask[gz * gridRes + gx]) lvl = lakeLevel;
-		finePath.push_back({ pt, coarseVolume.back(), lvl, 0.0f });
-
-		auto getOriginalH = [&](int x, int z) -> float { return data.vertices[(clampGrid(z) * gridRes + clampGrid(x)) * 14 + 1]; };
-		for (auto& fp : finePath) {
-			int x0 = clampGrid((int)std::floor(fp.pos.x)); int x1 = clampGrid(x0 + 1);
-			int z0 = clampGrid((int)std::floor(fp.pos.y)); int z1 = clampGrid(z0 + 1);
-			float tx = fp.pos.x - (float)x0; float tz = fp.pos.y - (float)z0;
-			fp.height = glm::mix(glm::mix(getOriginalH(x0, z0), getOriginalH(x1, z0), tx), glm::mix(getOriginalH(x0, z1), getOriginalH(x1, z1), tx), tz);
-		}
-
-		// Size, from the water gathered upstream: a trickle at the spring, wider and deeper as the
-		// valley's water joins (width ~ Q^0.5, depth ~ Q^0.4: hydraulic geometry, Leopold & Maddock
-		// 1953), never narrower downstream, smoothed along the river
-		{
-			float grown = 0.0f;
-			for (auto& fp : finePath) {
-				int gx = clampGrid((int)std::round(fp.pos.x)), gz = clampGrid((int)std::round(fp.pos.y));
-				float a = 0.0f;
-				for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++)
-					a = std::max(a, accumulation[clampGrid(gz + dz) * gridRes + clampGrid(gx + dx)]);
-				grown = std::max(grown, a);
-				float q = grown / FULL_FLOW;
-				fp.width = baseWidth * glm::clamp(std::sqrt(q), 0.05f, natural ? 2.5f : 1.6f);
-				fp.depth = baseDepth * glm::clamp(std::pow(q, 0.4f), 0.12f, natural ? 2.0f : 1.5f);
-			}
-			const int sizePasses = scaledPasses(6);
-			for (int pass = 0; pass < sizePasses; pass++) {
-				for (size_t i = 1; i + 1 < finePath.size(); i++) {
-					finePath[i].width = (finePath[i - 1].width + 2.0f * finePath[i].width + finePath[i + 1].width) * 0.25f;
-					finePath[i].depth = (finePath[i - 1].depth + 2.0f * finePath[i].depth + finePath[i + 1].depth) * 0.25f;
-				}
-			}
-			// Never narrower than the terrain can hold: a channel under ~1.6 grid cells across has no
-			// vertex inside it, so the ground can't dip under the water (it stood level with it, or
-			// above: the brook hidden under its own banks and the grass)
-			for (auto& fp : finePath) fp.width = std::max(fp.width, 0.8f * cellMetres);
-			// The spring: the brook comes out of the ground at a point and opens over its first metres
-			float along = 0.0f;
-			for (size_t i = 0; i < finePath.size() && ends.fromLake == 0; i++) {
-				if (i > 0) along += glm::length(finePath[i].pos - finePath[i - 1].pos) * cellMetres;
-				float t = glm::clamp(along / 15.0f, 0.0f, 1.0f);
-				t = t * t * (3.0f - 2.0f * t);
-				finePath[i].width *= t;
-				finePath[i].depth *= glm::mix(0.3f, 1.0f, t);
+			if (parent) {
+				joint = std::min(joint + (size_t)(1.2f * (*parent)[joint].width), parent->size() - 1);
+				const glm::vec2 shift = (*parent)[joint].pos - course[n - 1].pos;
+				const float reach = std::max(35.0f, 2.5f * glm::length(shift));
+				for (size_t i = 0; i < n; i++) course[i].pos += shift * smooth01(1.0f - (float)(n - 1 - i) / reach);
 			}
 		}
 
-		// The water's surface: the terrain with its hollows filled (the level water stands at in
-		// them: it fills a dip up to its rim, then runs on), never rising downstream. Following the
-		// lowest ground instead, the river dropped into every dip and then had to cut a gorge through
-		// the rim after it - a valley tens of metres wide for a brook. Where the ground beside it or
-		// under it is lower than the water, the carving raises it (what the river deposits: a bank,
-		// a filled-in dip) instead of lowering everything around to the lowest point.
-		{
-			auto filledAt = [&](glm::vec2 g) {
-				g = glm::clamp(g, glm::vec2(0.0f), glm::vec2((float)(gridRes - 1)));
-				int x0 = clampGrid((int)std::floor(g.x)), z0 = clampGrid((int)std::floor(g.y));
-				int x1 = clampGrid(x0 + 1), z1 = clampGrid(z0 + 1);
-				float tx = g.x - (float)x0, tz = g.y - (float)z0;
-				return glm::mix(glm::mix(filled[z0 * gridRes + x0], filled[z0 * gridRes + x1], tx),
-					glm::mix(filled[z1 * gridRes + x0], filled[z1 * gridRes + x1], tx), tz);
-			};
-			// A hollow that holds a lake is not full: its water stands lower than the rim the filling
-			// assumes. Running down into it, the river follows the ground down to the lake (filled
-			// to the rim, it stood over the shore as a slab of water ending in the air)
-			const size_t n = finePath.size();
-			std::vector<float> level(n);
-			for (size_t i = 0; i < n; i++) level[i] = std::min(filledAt(finePath[i].pos), finePath[i].height + 6.0f); // A deep hollow (no lake made of it) is not filled to the brim
-			for (size_t i = 0; i < n; ) {
-				if (level[i] <= finePath[i].height + 0.05f) { i++; continue; }
-				size_t j = i;
-				bool intoLake = false;
-				while (j < n && level[j] > finePath[j].height + 0.05f) { intoLake |= finePath[j].lakeLevel >= 0.0f; j++; }
-				if (j >= n || finePath[j].lakeLevel >= 0.0f) intoLake = true; // Ends in it (a lake, or off the map)
-				if (intoLake) for (size_t k = i; k < j; k++) level[k] = finePath[k].height;
-				i = j;
+		// Where it leaves a lake and where it runs into one (or into its river)
+		size_t leaves = 0, enters = n - 1;
+		if (ends.fromLake > 0 && inLake(0)) {
+			// Past the last point on its own lake: its line may brush the shore again, but it never runs back in
+			const float own = lakeWaterLevel[cellAt(course[0].pos)];
+			for (size_t i = 0; i + 1 < n; i++) if (inLake(i) && std::abs(lakeWaterLevel[cellAt(course[i].pos)] - own) < 0.01f) leaves = i + 1;
+		}
+		for (size_t i = leaves + 1; i < n; i++) if (inLake(i)) { enters = i; break; }
+		const bool intoLake = inLake(enters) && enters > leaves;
+		auto nearestOnParent = [&](glm::vec2 p, float& distance) {
+			size_t at = joint;
+			distance = 1e30f;
+			for (size_t k = joint > 120 ? joint - 120 : 0; k < std::min(joint + 60, parent->size()); k++) {
+				const float d = glm::length((*parent)[k].pos - p);
+				if (d < distance) { distance = d; at = k; }
 			}
-			// The water stands a little under its banks (freeboard, more for a bigger river: a
-			// brook's banks a hand over it, a river's most of a metre): brimful, the ground beside
-			// it was barely over the water - on the terrain's grid often just under it, where the
-			// surface could not end against a bank
-			// And under the lower of its banks: where the ground just past the channel (a grid cell
-			// beyond its edge, either side) is lower than that - a brook running along a low ridge,
-			// across a shallow filled dip - the water sinks into its channel, by up to 40 cm (a river
-			// cuts into a low ridge it follows). More than that, the carving raises that bank instead
-			// (it never digs a gorge to stay under it).
-			auto originalAt = [&](glm::vec2 g) {
-				g = glm::clamp(g, glm::vec2(0.0f), glm::vec2((float)(gridRes - 1)));
-				int x0 = clampGrid((int)std::floor(g.x)), z0 = clampGrid((int)std::floor(g.y));
-				float tx = g.x - (float)x0, tz = g.y - (float)z0;
-				return glm::mix(glm::mix(getOriginalH(x0, z0), getOriginalH(x0 + 1, z0), tx),
-					glm::mix(getOriginalH(x0, z0 + 1), getOriginalH(x0 + 1, z0 + 1), tx), tz);
-			};
-			// A river leaving a lake begins out on the lake, a few centimetres over its surface and
-			// fading in toward the rim (the lake fades out there: they cross-fade, as at a mouth), then
-			// sinks between its own banks over its first metres
-			const size_t rim = std::min((size_t)ends.fromLake * (size_t)subdivisions, n - 1);
-			const float outflow = ends.fromLake > 0 ? filledAt(finePath[0].pos) - 0.01f + lakeWaterOffset - riverWaterOffset + 0.05f : 0.0f;
-			std::vector<float> leaving(n, 0.0f); // 1: still the lake
-			if (ends.fromLake > 0) {
-				float along = 0.0f;
-				for (size_t i = 0; i < n; i++) {
-					if (i > rim) along += glm::length(finePath[i].pos - finePath[i - 1].pos) * cellMetres;
-					leaving[i] = 1.0f - glm::smoothstep(0.0f, 30.0f, along);
-					finePath[i].opacity = glm::smoothstep(0.6f, 1.05f, (float)i / (float)std::max(rim, (size_t)1));
-				}
-			}
-			std::vector<float> surface(n), cap(n);
+			return at;
+		};
+		if (parent) while (enters > leaves + 4) {
+			float d;
+			const size_t k = nearestOnParent(course[enters - 1].pos, d);
+			if (d > (*parent)[k].width) break;
+			enters--;
+		}
+
+		// The water's level: the ground with its hollows filled (it fills a dip up to its rim, then
+		// runs on), a little under its banks, never rising downstream
+		std::vector<float> level(n), bed(n);
+		for (size_t i = 0; i < n; i++) {
+			bed[i] = sampleAt(originalHeights, course[i].pos);
+			level[i] = std::min(sampleAt(filled, course[i].pos), bed[i] + 6.0f);   // A deep hollow is not filled to the brim
+		}
+		// Running down into a lake's hollow it follows the ground (the lake stands lower than the rim
+		// the filling assumes)
+		for (size_t i = leaves; i < n; ) {
+			if (level[i] <= bed[i] + 0.05f) { i++; continue; }
+			size_t j = i;
+			bool toLake = false;
+			while (j < n && level[j] > bed[j] + 0.05f) { toLake |= inLake(j) && j > leaves; j++; }
+			if (j >= n || (inLake(j) && j > leaves)) toLake = true;
+			if (toLake) for (size_t k = i; k < j; k++) level[k] = bed[k];
+			i = j;
+		}
+		for (size_t i = 0; i < n; i++) {
+			// Under the lower of the ground just past its banks, as far as a small cut allows
+			const glm::vec2 d = course[std::min(i + 2, n - 1)].pos - course[i > 2 ? i - 2 : 0].pos;
+			const glm::vec2 side = glm::length(d) > 1e-5f ? RiverChannel::Side(d / glm::length(d)) : glm::vec2(1.0f, 0.0f);
+			const float reach = course[i].width + cellMetres;
+			const float low = std::min(sampleAt(originalHeights, course[i].pos + side * reach), sampleAt(originalHeights, course[i].pos - side * reach));
+			const float freeboard = 0.15f + 0.1f * course[i].depth;
+			level[i] = std::max(std::min(level[i] - freeboard, low - 0.1f), level[i] - freeboard - 0.6f);
+		}
+		for (size_t i = leaves + 1; i < n; i++) level[i] = std::min(level[i], level[i - 1]);
+		for (size_t i = 0; i < leaves; i++) level[i] = level[leaves];
+		// Graded over a few channel widths, like a river does: cut at the top of a drop, filled at its foot
+		for (int pass = 0; pass < 3; pass++) {
+			std::vector<double> sum(n + 1, 0.0);
+			for (size_t i = 0; i < n; i++) sum[i + 1] = sum[i] + level[i];
 			for (size_t i = 0; i < n; i++) {
-				float freeboard = 0.08f + 0.1f * finePath[i].depth;
-				glm::vec2 d = finePath[std::min(i + 1, n - 1)].pos - finePath[i > 0 ? i - 1 : 0].pos;
-				glm::vec2 across = glm::length(d) > 1e-5f ? glm::vec2(-d.y, d.x) / glm::length(d) : glm::vec2(1.0f, 0.0f);
-				float reach = (finePath[i].width + cellMetres) / cellMetres; // Cells
-				float lowBank = std::min(originalAt(finePath[i].pos + across * reach), originalAt(finePath[i].pos - across * reach));
-				cap[i] = std::max(lowBank - 0.05f, level[i] - freeboard - 0.4f);
-				surface[i] = std::min(level[i] - freeboard, cap[i]);
-				if (leaving[i] > 0.0f) {
-					surface[i] = i <= rim ? outflow : glm::mix(std::min(surface[i], outflow), outflow, leaving[i]);
-					cap[i] = std::max(cap[i], surface[i]);
-				}
-				if (finePath[i].lakeLevel >= 0.0f) surface[i] = std::min(surface[i], finePath[i].lakeLevel + lakeWaterOffset - 0.02f);
-				if (i > 0) surface[i] = std::min(surface[i], surface[i - 1]);
-			}
-			// Smoothed both ways (cut at the top of a drop, filled at its foot, like a river grades
-			// its bed): no steps, no bumps, no deep notch above every fall
-			std::vector<float> tmp(surface.size());
-			const int surfacePasses = scaledPasses(12);
-			for (int pass = 0; pass < surfacePasses; pass++) {
-				tmp = surface;
-				for (size_t i = 1; i + 1 < surface.size(); i++)
-					surface[i] = std::min((tmp[i - 1] + 2.0f * tmp[i] + tmp[i + 1]) * 0.25f, cap[i]);
-				for (size_t i = 1; i < surface.size(); i++) surface[i] = std::min(surface[i], surface[i - 1]);
-			}
-			for (size_t i = 0; i < finePath.size(); i++) finePath[i].height = surface[i] + 0.5f * finePath[i].depth;
-		}
-
-		bool isMerged = false;
-		int lastIdx = (int)path.size() - 1;
-		int idx = clampGrid(path[lastIdx].z) * gridRes + clampGrid(path[lastIdx].x);
-		if (pathID[idx] != currentPathID) isMerged = ends.joins;
-
-		if (lakeHitIdx >= 0) {
-			float targetVisualWater = lakeLevel + lakeWaterOffset;
-			int entryIdx = -1;
-			for (size_t i = 0; i < finePath.size(); i++) {
-				if (finePath[i].lakeLevel > -1.0f) {
-					entryIdx = (int)i;
-					break;
-				}
-			}
-			if (entryIdx >= 0 && entryIdx < (int)finePath.size() - 1) {
-				float startH = finePath[entryIdx].height;
-				if (startH > targetVisualWater) {
-					for (size_t i = entryIdx; i < finePath.size(); i++) {
-						float t = (float)(i - entryIdx) / (float)(finePath.size() - 1 - entryIdx);
-						float slopedH = glm::mix(startH, targetVisualWater, t);
-						if (finePath[i].height > slopedH) {
-							finePath[i].height = slopedH;
-						}
-					}
-				}
+				const size_t r = std::min({ (size_t)std::max(6.0f, 1.5f * course[i].width), i, n - 1 - i });
+				level[i] = (float)((sum[i + r + 1] - sum[i - r]) / (double)(2 * r + 1));
 			}
 		}
 
-		fineRivers.push_back({finePath, isMerged});
-		currentPathID++;
-	}
+		// Its ends: level with the lake it leaves; level with the lake or river it runs into some way
+		// up from the mouth (backwater), from there no steeper than a cascade
+		size_t first = 0, last = n - 1;
+		if (ends.fromLake > 0 && leaves > 0) {
+			const float surface = lakeWaterLevel[cellAt(course[leaves - 1].pos)] + lakeWaterOffset;
+			first = std::min(leaves + (size_t)course[leaves].width, n - 1);
+			for (size_t i = 0; i <= first; i++) level[i] = surface;
+			for (size_t i = first + 1; i < n; i++) level[i] = std::min(level[i], surface);
+		}
+		if (intoLake || parent) {
+			float d = 0.0f;
+			const float surface = intoLake ? lakeWaterLevel[cellAt(course[enters].pos)] + lakeWaterOffset : (*parent)[nearestOnParent(course[enters].pos, d)].water;
+			const size_t backwater = (size_t)(1.2f * course[enters].width) + 3;
+			last = enters > first + backwater ? enters - backwater : first;
+			for (size_t i = last; i < n; i++) level[i] = surface;
+			if (!intoLake) for (size_t i = enters; i < n; i++) level[i] = std::min(surface, (*parent)[nearestOnParent(course[i].pos, d)].water);
+			for (size_t i = last; i-- > first; ) level[i] = std::min(level[i], surface + (float)(last - i) * 0.35f);
+			for (size_t i = last; i-- > 0; ) level[i] = std::max(level[i], level[i + 1]);
+			if (first > 0) for (size_t i = 0; i < first; i++) level[i] = std::min(level[i], level[first]);
+		}
+		for (size_t i = 0; i < n; i++) course[i].water = level[i];
+		RiverChannel::StepProfile(course, first, last, 2.0f * cellMetres, seed);
 
-	// Confluences: a tributary joins the river it runs into at that river's water level (a hair
-	// below it, so the two surfaces never fight). Each surface computed on its own could put the
-	// tributary higher: a crest of water standing up out of the junction. Only that excess is taken
-	// off, fading out up the tributary over its last stretch (at least 20 m, at most a 5 % change of
-	// its slope): the rest of it keeps its own profile (pulled onto a fixed grade, a steep brook was
-	// dug a gorge a hundred metres deep).
-	for (size_t r = 0; r < fineRivers.size(); r++) {
-		auto& trib = fineRivers[r].path;
-		if (!fineRivers[r].isMerged || trib.size() < 2) continue;
-		glm::vec2 end = trib.back().pos;
-		float best = 1e30f, target = 0.0f;
-		for (size_t o = 0; o < fineRivers.size(); o++) {
-			if (o == r) continue;
-			for (const auto& q : fineRivers[o].path) {
-				glm::vec2 d = q.pos - end;
-				float d2 = glm::dot(d, d);
-				if (d2 < best) { best = d2; target = q.height - 0.5f * q.depth; }
-			}
+		// In the lake it becomes the lake's water
+		const float spread = 4.0f * course[enters].width;
+		if (intoLake) for (size_t i = enters; i < n; i++) course[i].lake = smooth01((float)(i - enters) / spread);
+		if (ends.fromLake > 0) for (size_t i = 0; i < leaves; i++) course[i].lake = smooth01((float)(leaves - i) / (2.0f * course[leaves].width));
+		RiverChannel::FinishCourse(course);
+
+		// Pools are wide and deep, chutes narrow and shallow, and no reach is quite like the next
+		for (size_t i = 0; i < n; i++) {
+			const float drop = smooth01((course[i > 0 ? i - 1 : 0].water - course[std::min(i + 1, n - 1)].water) / 0.3f);
+			const float s = (float)i / std::max(6.0f * width[i], 1.0f) + (float)(seed % 977u);
+			const float vary = std::sin(s * 2.1f) * 0.5f + std::sin(s * 4.7f + 1.3f) * 0.3f + std::sin(s * 9.1f + 0.4f) * 0.2f;
+			float w = course[i].width * (1.06f - 0.22f * drop + 0.17f * vary);
+			w = std::max(w, narrowest);
+			// A spring: the brook comes out of the ground at a point and opens over its first metres
+			if (ends.fromLake == 0) w *= smooth01(((float)i + 1.0f) / 15.0f);
+			course[i].width = w;
+			course[i].depth *= glm::mix(1.15f, 0.5f, drop) * (1.0f + 0.15f * vary);
+			course[i].water += riverWaterOffset * (1.0f - course[i].lake);
 		}
-		const float joinCells = 8.0f * gridScale;
-		if (best > joinCells * joinCells) continue; // No river within 8 cells (of the 512 grid): it ended in a lake or off the map
-		target -= 0.02f;
-		float excess = (trib.back().height - 0.5f * trib.back().depth) - target;
-		if (excess <= 0.0f) continue;
-		float stretch = std::max(20.0f, excess / 0.05f);
-		float along = 0.0f;
-		for (int i = (int)trib.size() - 1; i >= 0 && along < stretch; i--) {
-			if (i < (int)trib.size() - 1) along += glm::length(trib[i + 1].pos - trib[i].pos) * cellMetres;
-			float t = glm::clamp(along / stretch, 0.0f, 1.0f);
-			trib[i].height -= excess * (1.0f - t * t * (3.0f - 2.0f * t));
-		}
+		rivers.push_back(std::move(course));
 	}
 
 	// Carving and water surfaces (shared with the endless world, which brings its own network)
 	ApplyParams applyParams;
-	applyParams.baseDepth = baseDepth;
-	applyParams.riverWaterOffset = riverWaterOffset;
 	applyParams.lakeWaterOffset = lakeWaterOffset;
 	applyParams.smoothPasses = smoothPasses;
-	ApplyResult applied = ApplyNetwork(data, gridRes, terrainScale, applyParams, fineRivers, lakeWaterLevel, lakeMask, originalHeights, progress);
+	ApplyResult applied = ApplyNetwork(data, gridRes, applyParams, rivers, lakeWaterLevel, lakeMask, originalHeights, progress);
 	if (!applied.info.empty()) ctx.Info(applied.info);
 	MeshData& riverMesh = applied.riverMesh;
 	MeshData& lakeMesh = applied.lakeMesh;
-
 
 	// 7. Sync Objects & Materials
 	auto syncWaterObject = [&](const std::string& name, MeshData& meshData, const std::string& matPath) {
@@ -843,6 +787,26 @@ void RiverNode::Execute(NodeContext& ctx)
 
 	syncWaterObject("River_Water_" + std::to_string(id), riverMesh, "Assets/Materials/River.mat");
 	syncWaterObject("Lake_Water_" + std::to_string(id), lakeMesh, "Assets/Materials/Water.mat");
+	// Rivers and lakes are one sheet of water: their waves have to be the same where they meet
+	if (!riverMesh.vertices.empty() && !lakeMesh.vertices.empty()) {
+		Material* river = ctx.Object("River_Water_" + std::to_string(id))->GetMaterial(), * lake = ctx.Object("Lake_Water_" + std::to_string(id))->GetMaterial();
+		if (river && lake) for (const char* wave : { "material_waveSpeed", "material_waveStrength", "material_waveScale" }) river->SetFloat(wave, lake->GetFloat(wave));
+	}
+
+	// 8. The stones of its bed
+	{
+		const RiverTerrain terrain{ data, gridRes, cellMetres, origin };
+		TransformList points;
+		for (const RiverRock& rock : PlaceRiverRocks(terrain, RiverField(rivers), rivers, rockAmount, (uint32_t)id)) {
+			TransformData p;
+			p.position = input.mesh.origin + rock.pos;
+			p.rotation = glm::vec3(0.0f, rock.turn, 0.0f);
+			p.scale = glm::vec3(rock.size);
+			p.normal = rock.up;
+			points.push_back(p);
+		}
+		Out(1, NodeValue::FromPoints(std::move(points)));
+	}
 
 	progress(100.0f, "Done!");
 	MeshValue out = input.mesh;
@@ -850,659 +814,88 @@ void RiverNode::Execute(NodeContext& ctx)
 	Out(0, NodeValue::FromMesh(std::move(out)));
 }
 
-RiverNode::ApplyResult RiverNode::ApplyNetwork(MeshData& data, int gridRes, glm::vec3 terrainScale, const ApplyParams& p,
-	std::vector<RiverPath>& fineRivers, std::vector<float>& lakeWaterLevel, std::vector<bool>& lakeMask,
+RiverNode::ApplyResult RiverNode::ApplyNetwork(MeshData& data, int gridRes, const ApplyParams& p,
+	const std::vector<RiverCourse>& rivers, std::vector<float>& lakeWaterLevel, std::vector<bool>& lakeMask,
 	const std::vector<float>& originalHeights, const std::function<void(float, const std::string&)>& progress)
 {
 	ApplyResult result;
-	MeshData& riverMesh = result.riverMesh;
-	MeshData& lakeMesh = result.lakeMesh;
 	const int totalVerts = gridRes * gridRes;
 	if (gridRes < 3 || (int)data.vertices.size() < totalVerts * 14) return result;
-	const float cellMetres = std::max(std::abs(data.vertices[14] - data.vertices[0]), 1e-4f);
-	const float gridScale = std::max(1.0f, (float)(gridRes - 1) / 512.0f);
-	auto scaledCells = [&](float cells) { return std::max(1, (int)std::lround(cells * gridScale)); };
-	auto scaledPasses = [&](int passes) { return (int)std::lround((float)passes * gridScale * gridScale); };
-	auto clampGrid = [&](int v) { return std::max(0, std::min(v, gridRes - 1)); };
-	const float baseDepth = p.baseDepth;
-	const float riverWaterOffset = p.riverWaterOffset;
-	const float lakeWaterOffset = p.lakeWaterOffset;
-	const int smoothPasses = p.smoothPasses;
-	(void)scaledCells; (void)scaledPasses; (void)clampGrid;
+	// (The cell from the whole side: two neighbouring vertices give it to a few parts in 100000, centimetres
+	// at the far edge, where the next chunk's water begins)
+	const float side = std::abs(data.vertices[(size_t)(gridRes - 1) * 14] - data.vertices[0]);
+	const RiverTerrain terrain{ data, gridRes, std::max(side / (float)(gridRes - 1), 1e-4f), glm::vec2(data.vertices[0], data.vertices[2]) };
+	const RiverField field(rivers);
 
-	// Carving: the channel - its bed a full depth under its banks, rising to them at its edge -
-	// then, where the river runs below the ground beside it (a notch in a slope, a gap through a
-	// rim), the valley walls at their angle of repose (24-40 degrees, varying along the river)
-	// instead of vertical cuts, their crest rounded into the untouched ground (smooth minimum).
-	// Where the ground is lower than the water (a dip it filled, a low bank) it is raised instead:
-	// the bed under the water, and a bank just above it falling away at the same angle - what a
-	// river deposits. carved: the cells changed.
-	std::vector<char> carved(totalVerts, 0);
-	std::vector<float> channelFill(totalVerts, 1e30f); // Lowest bed any river wants here
-	std::vector<float> bankFill(totalVerts, -1e30f);   // Highest bank any river wants here
-	std::vector<char> inChannel(totalVerts, 0);       // Under some river's water
-	std::vector<float> nearestDist(totalVerts, 1e9f); // Metres to the nearest river point
-	std::vector<float> nearestWater(totalVerts, 0.0f); // That point's water level
-	auto Hash1 = [](float x) { float f = std::sin(x * 127.1f) * 43758.5453f; return f - std::floor(f); };
-	auto SmoothNoise1 = [&](float x) {
-		float i0 = std::floor(x), f = x - i0;
-		f = f * f * (3.0f - 2.0f * f);
-		return glm::mix(Hash1(i0), Hash1(i0 + 1.0f), f);
-	};
-	int riverIndex = 0;
-	for (const auto& riverData : fineRivers) {
-		float along = 0.0f;
-		for (size_t pi = 0; pi < riverData.path.size(); pi++) {
-			const auto& pt = riverData.path[pi];
-			if (pi > 0) along += glm::length(pt.pos - riverData.path[pi - 1].pos) * cellMetres;
-			if (pt.width <= 0.01f) continue;
-			float bank = pt.height, bed = pt.height - pt.depth;
-			float slope = std::tan(glm::radians(glm::mix(24.0f, 40.0f, SmoothNoise1(along / 60.0f + riverIndex * 17.0f))));
-			int cx = clampGrid((int)std::round(pt.pos.x)), cz = clampGrid((int)std::round(pt.pos.y));
-			float water = pt.height - 0.5f * pt.depth;
-			float cut = std::max(originalHeights[cz * gridRes + cx] - bank, 0.0f);
-			float fill = std::max(water + 0.1f - originalHeights[cz * gridRes + cx], 0.0f);
-			float crest = glm::clamp(cut * 0.3f, 0.15f, 3.0f); // A shallow river keeps sharp banks
-			// A low bank is raised to a crest just over the water a grid cell wide (narrower, the
-			// terrain's vertices could not hold it as one ridge, least of all along a diagonal), then
-			// falls away at the same angle: the water surface runs into the bank there, it never
-			// stands over lower ground behind it
-			const float bankCrest = cellMetres;
-			int gridRadius = (int)std::ceil((pt.width + bankCrest + std::max(cut, fill) / slope + crest * 2.0f) / cellMetres) + 1;
-			gridRadius = std::min(gridRadius, gridRes / 4);
+	// The lakes' surfaces run on into their banks: the shore is where the ground comes through.
+	// Only into ground that stood at or above the water: lower ground lies past the basin's rim,
+	// and water over it would hang in the air
+	std::vector<float> level(totalVerts, -1.0e9f);
+	std::vector<char> cover(totalVerts, 0);
+	std::vector<int> ring;
+	for (int i = 0; i < totalVerts; i++) if (lakeMask[i]) { level[i] = lakeWaterLevel[i] + p.lakeWaterOffset; cover[i] = 1; ring.push_back(i); }
+	for (int step = 0; step < 6 && !ring.empty(); step++) {
+		std::vector<int> next;
+		for (int idx : ring) for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+			const int x = idx % gridRes + dx, z = idx / gridRes + dz;
+			if (x < 0 || x >= gridRes || z < 0 || z >= gridRes) continue;
+			const int i = z * gridRes + x;
+			if (cover[i] || originalHeights[i] < level[idx] - p.lakeWaterOffset - 0.02f) continue;
+			cover[i] = 1;
+			level[i] = level[idx];
+			next.push_back(i);
+		}
+		ring.swap(next);
+	}
+	// A river's valley may not cut into those banks: a lake would run out through the gap
+	std::vector<float> keep(totalVerts, -1.0e9f);
+	for (int i = 0; i < totalVerts; i++) if (cover[i] && !lakeMask[i]) keep[i] = std::min(originalHeights[i], level[i] + 0.3f);
 
-			for (int rz = -gridRadius; rz <= gridRadius; rz++) {
-				for (int rx = -gridRadius; rx <= gridRadius; rx++) {
-					int nx = cx + rx, nz = cz + rz;
-					if (nx < 0 || nx >= gridRes || nz < 0 || nz >= gridRes) continue;
-					int nidx = nz * gridRes + nx;
-					if (lakeMask[nidx]) {
-						float visualLakeWater = lakeWaterLevel[nidx] + lakeWaterOffset;
-						float preRiverHeight = std::min(originalHeights[nidx], lakeWaterLevel[nidx] - baseDepth);
-						if (preRiverHeight < visualLakeWater) continue; // Under the lake already
-					}
-					float dist = glm::length(glm::vec2((float)nx, (float)nz) - pt.pos) * cellMetres;
-					if (dist <= pt.width) inChannel[nidx] = 1;
-					if (dist < nearestDist[nidx]) { nearestDist[nidx] = dist; nearestWater[nidx] = pt.height - 0.5f * pt.depth; }
-					float target;
-					if (dist <= pt.width) {
-						// A parabolic bed meeting the water at the water's edge (rising to the bank
-						// level inside the river, it crossed the surface halfway out: half the water
-						// was under ground)
-						float t = dist / pt.width;
-						target = glm::mix(bed, water + 0.02f, t * t);
-						if (pt.lakeLevel < 0.0f) channelFill[nidx] = std::min(channelFill[nidx], glm::mix(bed, water - 0.05f, t));
-					} else {
-						target = std::max(water + 0.15f, bank - pt.depth * 0.35f) + (dist - pt.width) * slope; // Low banks: a few cm to tens of cm over the water
-						if (pt.lakeLevel < 0.0f) bankFill[nidx] = std::max(bankFill[nidx], water + 0.1f - std::max(dist - pt.width - bankCrest, 0.0f) * slope);
-					}
-					float ground = originalHeights[nidx];
-					float h = glm::clamp(0.5f + 0.5f * (ground - target) / crest, 0.0f, 1.0f);
-					float smoothed = glm::mix(ground, target, h) - crest * h * (1.0f - h);
-					float& terrainH = data.vertices[nidx * 14 + 1];
-					if (smoothed < terrainH - 0.01f) { terrainH = smoothed; carved[nidx] = 1; }
-				}
-			}
-		}
-		riverIndex++;
-	}
-	// The deposits: raised where the ground is under them (a bank never fills another river's channel)
-	std::vector<float> raisedTo(totalVerts, -1e30f);
-	for (int i = 0; i < totalVerts; i++) {
-		if (lakeMask[i]) continue; // The lake's shore and bed are the lake's
-		float want = inChannel[i] ? (channelFill[i] < 1e29f ? channelFill[i] : -1e30f) : bankFill[i];
-		float& terrainH = data.vertices[i * 14 + 1];
-		if (want > terrainH + 0.01f) { terrainH = want; raisedTo[i] = want; carved[i] = 1; }
-	}
+	if (progress) progress(60.0f, "Carving Rivers...");
+	SmoothLakeBeds(data, gridRes, lakeMask, p.smoothPasses);
+	CarveRivers(terrain, field, originalHeights, lakeMask, keep, glm::clamp((float)p.smoothPasses / 8.0f, 0.1f, 3.0f));
 
-	// Smoothing of what the rivers carved and a ring around it (no step or facet is left), and of
-	// the lake beds; a lake's banks are left alone unless a river cut them (lowered under the water
-	// they would let the lake spill over them)
-	if (smoothPasses > 0) {
-		std::vector<char> nearLake(totalVerts, 0), smoothMask(totalVerts, 0);
-		const int lakeRing = scaledCells(4.0f), smoothRing = scaledCells(2.0f);
-		for (int z = 0; z < gridRes; z++) {
-			for (int x = 0; x < gridRes; x++) {
-				if (!lakeMask[z * gridRes + x]) continue;
-				for (int dz = -lakeRing; dz <= lakeRing; dz++) for (int dx = -lakeRing; dx <= lakeRing; dx++) {
-					int nx = x + dx, nz = z + dz;
-					if (nx >= 0 && nx < gridRes && nz >= 0 && nz < gridRes) nearLake[nz * gridRes + nx] = 1;
-				}
-			}
-		}
-		for (int z = 0; z < gridRes; z++) {
-			for (int x = 0; x < gridRes; x++) {
-				int idx = z * gridRes + x;
-				if (!(carved[idx] || lakeMask[idx])) continue;
-				for (int dz = -smoothRing; dz <= smoothRing; dz++) for (int dx = -smoothRing; dx <= smoothRing; dx++) {
-					int nx = x + dx, nz = z + dz;
-					if (nx < 0 || nx >= gridRes || nz < 0 || nz >= gridRes) continue;
-					int nidx = nz * gridRes + nx;
-					if (nearLake[nidx] && !lakeMask[nidx] && !carved[nidx]) continue;
-					smoothMask[nidx] = 1;
-				}
-			}
-		}
-		std::vector<float> heightBuffer(totalVerts);
-		const int terrainPasses = scaledPasses(smoothPasses); // Passes on the 512 grid
-		for (int p = 0; p < terrainPasses; p++) {
-			for (int i = 0; i < totalVerts; i++) heightBuffer[i] = data.vertices[i * 14 + 1];
-			for (int z = 1; z < gridRes - 1; z++) {
-				for (int x = 1; x < gridRes - 1; x++) {
-					int idx = z * gridRes + x;
-					if (!smoothMask[idx]) continue;
-					// 3x3 average (weights 4 / 2 / 1), round with no direction preferred; a channel or
-					// a lake bed is never raised (they keep their depth)
-					float sum = heightBuffer[idx] * 4.0f
-						+ (heightBuffer[idx - 1] + heightBuffer[idx + 1] + heightBuffer[idx - gridRes] + heightBuffer[idx + gridRes]) * 2.0f
-						+ heightBuffer[idx - gridRes - 1] + heightBuffer[idx - gridRes + 1] + heightBuffer[idx + gridRes - 1] + heightBuffer[idx + gridRes + 1];
-					float avg = sum / 16.0f;
-					data.vertices[idx * 14 + 1] = (carved[idx] || lakeMask[idx]) ? std::min(avg, heightBuffer[idx]) : avg;
-				}
-			}
-		}
-	}
-
-	// The banks stay above the water: ground beside a river (not under its water) that the
-	// smoothing pulled toward the channel is held a few centimetres above the nearest water level
-	// (never above where it stood), so the river never spills over a bank nor ends in a wall of water
-	for (int i = 0; i < totalVerts; i++) {
-		if (inChannel[i] || nearestDist[i] > 40.0f || lakeMask[i]) continue;
-		float floorH = std::min(nearestWater[i] + 0.08f, std::max(originalHeights[i], raisedTo[i]));
-		float& terrainH = data.vertices[i * 14 + 1];
-		if (terrainH < floorH) terrainH = floorH;
-	}
-
-	// The water's edge: the ground across it a continuous slope through the water level at the
-	// channel's edge - out of the water at the bank's own slope (from the water to the bank a
-	// cell's diagonal further out: a flat floodplain, a gentle shore; a cut bank, a steep one),
-	// under it the bed's curve (below) - out of the water over a cell's diagonal, eased into the
-	// ground beyond. The shoreline, where the ground between two vertices
-	// crosses the water, then follows the channel's edge, a curve along the river: exactly where
-	// the bank is as steep as the bed, within a fraction of a cell where it is flatter (where the
-	// shore is that flat its edge is soft: the water's depth fades over metres). Before, decided
-	// vertex by vertex - in the channel and dug, or on the bank and held over the water - the
-	// ground stepped from a metre and a half under the water to a few centimetres over it between
-	// two vertices: the shoreline sat on the first bank vertex and followed the grid, a staircase
-	// a cell wide wherever a river crosses the grid at an angle, at any resolution. (How terrain
-	// tools shape a riverbank: a falloff profile of the distance to the river's spline, Unreal's
-	// water brush; here over the reach of a grid cell, so its triangles hold it.)
-	{
-		const float zone = 1.42f * cellMetres;     // The farthest a vertex across the edge can be (a cell's diagonal)
-		const float ease = cellMetres;             // Into the ground beyond
-		const float S_MIN = 0.03f, S_MAX = 0.7f;    // Bank slopes: a floodplain (2 deg) .. a cut bank (35 deg)
-		auto heightAt = [&](glm::vec2 g) {
-			g = glm::clamp(g, glm::vec2(0.0f), glm::vec2((float)(gridRes - 1)));
-			int x0 = std::min((int)g.x, gridRes - 2), z0 = std::min((int)g.y, gridRes - 2);
-			float tx = g.x - (float)x0, tz = g.y - (float)z0;
-			auto at = [&](int x, int z) { return data.vertices[(z * gridRes + x) * 14 + 1]; };
-			return glm::mix(glm::mix(at(x0, z0), at(x0 + 1, z0), tx), glm::mix(at(x0, z0 + 1), at(x0 + 1, z0 + 1), tx), tz);
-		};
-		// Signed distance to the water's edge (< 0: in a river), over all the rivers (a confluence:
-		// in either), with the water level, the bank's slope and the bed there
-		std::vector<float> edgeDelta(totalVerts, 1e9f), edgeWater(totalVerts, 0.0f), edgeSlope(totalVerts, S_MIN), edgeBed(totalVerts, -1e9f), edgeWidth(totalVerts, 0.0f);
-		for (const auto& riverData : fineRivers) {
-			const auto& path = riverData.path;
-			const size_t n = path.size();
-			if (n < 2) continue;
-			std::vector<glm::vec2> side(n);
-			std::vector<float> along(n, 0.0f), slope[2] = { std::vector<float>(n, S_MIN), std::vector<float>(n, S_MIN) };
-			for (size_t i = 0; i < n; i++) {
-				glm::vec2 d = path[std::min(i + 1, n - 1)].pos - path[i > 0 ? i - 1 : 0].pos;
-				float len = glm::length(d);
-				side[i] = len > 1e-6f ? glm::vec2(-d.y, d.x) / len : glm::vec2(1.0f, 0.0f);
-				if (i > 0) along[i] = along[i - 1] + glm::length(path[i].pos - path[i - 1].pos) * cellMetres;
-				float water = path[i].height - 0.5f * path[i].depth;
-				for (int k = 0; k < 2; k++) {
-					float bank = heightAt(path[i].pos + side[i] * ((k == 0 ? 1.0f : -1.0f) * (path[i].width + zone) / cellMetres));
-					slope[k][i] = glm::clamp((bank - water) / zone, S_MIN, S_MAX);
-				}
-			}
-			// Along the river, averaged over 30 m: a bank's slope changes gradually
-			for (int k = 0; k < 2; k++) {
-				std::vector<double> sum(n + 1, 0.0);
-				for (size_t i = 0; i < n; i++) sum[i + 1] = sum[i] + slope[k][i];
-				std::vector<float> avg(n);
-				size_t lo = 0, hi = 0;
-				for (size_t i = 0; i < n; i++) {
-					while (along[i] - along[lo] > 15.0f) lo++;
-					while (hi + 1 < n && along[hi + 1] - along[i] <= 15.0f) hi++;
-					avg[i] = (float)((sum[hi + 1] - sum[lo]) / (double)(hi + 1 - lo));
-				}
-				slope[k] = avg;
-			}
-			for (size_t i = 0; i < n; i++) {
-				const auto& pt = path[i];
-				if (pt.width <= 0.01f || pt.lakeLevel >= 0.0f) continue;
-				float water = pt.height - 0.5f * pt.depth;
-				int radius = (int)std::ceil((pt.width + 2.0f * zone) / cellMetres) + 1;
-				int cx = clampGrid((int)std::round(pt.pos.x)), cz = clampGrid((int)std::round(pt.pos.y));
-				for (int rz = -radius; rz <= radius; rz++) {
-					for (int rx = -radius; rx <= radius; rx++) {
-						int nx = cx + rx, nz = cz + rz;
-						if (nx < 0 || nz < 0 || nx >= gridRes || nz >= gridRes) continue;
-						int idx = nz * gridRes + nx;
-						glm::vec2 off = glm::vec2((float)nx, (float)nz) - pt.pos;
-						float delta = glm::length(off) * cellMetres - pt.width;
-						if (delta >= edgeDelta[idx]) continue;
-						edgeDelta[idx] = delta;
-						edgeWater[idx] = water;
-						edgeSlope[idx] = slope[glm::dot(off, side[i]) >= 0.0f ? 0 : 1][i];
-						edgeBed[idx] = water - 0.5f * pt.depth;
-						edgeWidth[idx] = pt.width;
-					}
-				}
-			}
-		}
-		for (int i = 0; i < totalVerts; i++) {
-			float delta = edgeDelta[i];
-			if (delta > zone + ease || lakeMask[i]) continue;
-			float& terrainH = data.vertices[i * 14 + 1];
-			float h;
-			if (delta >= 0.0f) {
-				float ramp = edgeWater[i] + edgeSlope[i] * delta;
-				h = delta <= zone ? ramp : glm::mix(ramp, terrainH, glm::smoothstep(zone, zone + ease, delta));
-			} else {
-				// The bed: a parabola across the channel, from the water at its edge down to the
-				// centre, as deep as the river is or as the grid can hold. A curve drawn by vertices a
-				// cell apart is only as smooth as it is gentle: the triangles between them cut its
-				// bottom short wherever no vertex falls on the centreline, by about
-				// 0.4 x depth x (cell / half-width)^2. So it is at most 0.3 x (half-width / cell)^2
-				// deep - a pool and a sill under every vertex the river passed, otherwise, along it
-				// (a 6 m brook on a 3.9 m grid: 20 cm; 16 m wide: 1.3 m; twice the resolution, four
-				// times as deep). Smoothed along the river with its width, never under its bed.
-				float w = std::max(edgeWidth[i], 1e-3f);
-				float r = glm::clamp((w + delta) / w, 0.0f, 1.0f);
-				float gridDepth = 0.3f * (w / cellMetres) * (w / cellMetres);
-				float depthHere = std::min(edgeWater[i] - edgeBed[i], gridDepth);
-				h = edgeWater[i] - depthHere * (1.0f - r * r);
-			}
-			if (std::abs(h - terrainH) > 0.005f) carved[i] = 1;
-			terrainH = h;
-		}
-	}
 	// How much ground the rivers moved (shown under the node): a brook should barely touch it
-	std::string riverStats;
 	{
-		int cutCells = 0, raisedCells = 0;
-		float maxCut = 0.0f, maxRaise = 0.0f;
+		int cut = 0, raised = 0;
+		float deepest = 0.0f, highest = 0.0f;
 		for (int i = 0; i < totalVerts; i++) {
 			if (lakeMask[i]) continue;
-			float d = originalHeights[i] - data.vertices[i * 14 + 1];
-			if (d > 1.0f) cutCells++;
-			if (d < -0.3f) raisedCells++;
-			maxCut = std::max(maxCut, d);
-			maxRaise = std::max(maxRaise, -d);
+			const float d = originalHeights[i] - terrain.Height(i);
+			if (d > 1.0f) cut++;
+			if (d < -0.3f) raised++;
+			deepest = std::max(deepest, d);
+			highest = std::max(highest, -d);
 		}
-		float cellArea = cellMetres * cellMetres;
-		char msg[160];
+		const float area = terrain.cell * terrain.cell;
+		char msg[192];
 		snprintf(msg, sizeof(msg), "%d rivers: %.0f m2 dug over 1 m (deepest %.1f m), %.0f m2 raised (highest %.1f m)",
-			(int)fineRivers.size(), cutCells * cellArea, maxCut, raisedCells * cellArea, maxRaise);
-		riverStats = msg;
-		result.info = riverStats;
+			(int)rivers.size(), cut * area, deepest, raised * area, highest);
+		result.info = msg;
 	}
 	if (p.finishGround) p.finishGround(data);
 	if (p.recomputeNormals) RecomputeNormals(data, gridRes);
 
 	if (progress) progress(80.0f, "Generating Water Meshes...");
-
-	glm::vec3 up(0, 1, 0);
-	float waterMeshWidthMultiplier = 1.15f;
-	float rOffset = riverWaterOffset;
-	// World size of one grid cell (river path positions are in grid units)
-	const float cellWorldSize = std::abs(data.vertices[14] - data.vertices[0]);
-
-	// Helper: bilinear sample carved terrain height at a world XZ position
-	auto sampleCarvedTerrainAtWorld = [&](float wx, float wz) -> float {
-		float gxf = ((wx / terrainScale.x) + 1.0f) * 0.5f * (float)(gridRes - 1);
-		float gzf = ((wz / terrainScale.z) + 1.0f) * 0.5f * (float)(gridRes - 1);
-		int gx0 = std::max(0, std::min((int)std::floor(gxf), gridRes - 2));
-		int gz0 = std::max(0, std::min((int)std::floor(gzf), gridRes - 2));
-		float txs = glm::clamp(gxf - (float)gx0, 0.0f, 1.0f);
-		float tzs = glm::clamp(gzf - (float)gz0, 0.0f, 1.0f);
-		float h00 = data.vertices[(gz0 * gridRes + gx0) * 14 + 1];
-		float h10 = data.vertices[(gz0 * gridRes + gx0 + 1) * 14 + 1];
-		float h01 = data.vertices[((gz0 + 1) * gridRes + gx0) * 14 + 1];
-		float h11 = data.vertices[((gz0 + 1) * gridRes + gx0 + 1) * 14 + 1];
-		return glm::mix(glm::mix(h00, h10, txs), glm::mix(h01, h11, txs), tzs);
-	};
-
-	int bankSides = 0, lowBankSides = 0; // Rows' sides (off the lake mouths), and those with no bank over the water within reach
-	for (const auto& riverData : fineRivers)
-	{
-		int baseIdx = riverMesh.GetVertexCount();
-		int emittedVerts = 0;
-
-		// Pre-scan: find the first segment that enters a lake for smooth blending
-		int lakeEntryIdx = -1;
-		float lakeEntryLevel = -1.0f;
-		for (size_t j = 0; j < riverData.path.size(); j++) {
-			if (riverData.path[j].lakeLevel > -1.0f) {
-				lakeEntryIdx = (int)j;
-				lakeEntryLevel = riverData.path[j].lakeLevel;
-				break;
-			}
-		}
-
-		// River mouth: the last metres before the lake the river fades out over the lake surface,
-		// which reaches up the channel and fades the other way (lake mesh below): they cross-fade
-		// instead of meeting on a line. Distance along the path to the lake entry per point.
-		const float MOUTH_FADE_METRES = 20.0f;  // River opacity 1 -> 0 over this
-		const float MOUTH_RAISE_METRES = 45.0f; // Kept just above the lake surface over this (the lake is drawn first)
-		std::vector<float> toLake(riverData.path.size(), -1.0f);
-		if (lakeEntryIdx >= 0) {
-			float along = 0.0f;
-			for (int j = lakeEntryIdx; j >= 0; j--) {
-				if (j < lakeEntryIdx) along += glm::length(riverData.path[j + 1].pos - riverData.path[j].pos) * cellWorldSize;
-				toLake[j] = along;
-			}
-			for (size_t j = lakeEntryIdx; j < riverData.path.size(); j++) toLake[j] = 0.0f;
-		}
-
-		for (size_t i = 0; i < riverData.path.size(); i++)
-		{
-			float fx = riverData.path[i].pos.x;
-			float fz = riverData.path[i].pos.y;
-			fx = glm::clamp(fx, 0.0f, (float)(gridRes - 1));
-			fz = glm::clamp(fz, 0.0f, (float)(gridRes - 1));
-
-			float posX = 0.0f, posY = 0.0f, posZ = 0.0f;
-			int x0 = clampGrid((int)std::floor(fx)); int x1 = clampGrid(x0 + 1);
-			int z0 = clampGrid((int)std::floor(fz)); int z1 = clampGrid(z0 + 1);
-			float tx = fx - (float)x0; float tz = fz - (float)z0;
-			tx = glm::clamp(tx, 0.0f, 1.0f); tz = glm::clamp(tz, 0.0f, 1.0f);
-
-			posX = glm::mix(data.vertices[(z0 * gridRes + x0) * 14], data.vertices[(z0 * gridRes + x1) * 14], tx);
-			posZ = glm::mix(data.vertices[(z0 * gridRes + x0) * 14 + 2], data.vertices[(z1 * gridRes + x0) * 14 + 2], tz);
-
-			auto surfaceHeight = [&](size_t k) {
-				float h = riverData.path[k].height - riverData.path[k].depth * 0.5f;
-				// Once the river has entered the lake it dives under the lake surface, so the
-				// (depth-writing) lake hides it instead of the river ribbon lying on top of it.
-				if (lakeEntryIdx >= 0 && (int)k >= lakeEntryIdx)
-					h = std::min(h, lakeEntryLevel + lakeWaterOffset - rOffset - 0.4f);
-				// Before it, over the mouth, it stays 5 cm above the lake so it is drawn over the
-				// lake's end while fading out (it would otherwise dive under it on one segment)
-				else if (toLake[k] >= 0.0f && toLake[k] < MOUTH_RAISE_METRES)
-					h = std::max(h, lakeEntryLevel + lakeWaterOffset - rOffset + 0.05f);
-				return h;
-			};
-			posY = surfaceHeight(i);
-
-			glm::vec3 dir;
-			if (i == 0) {
-				glm::vec2 d = riverData.path[i + 1].pos - riverData.path[i].pos;
-				dir = glm::normalize(glm::vec3(d.x, 0, d.y));
-			} else if (i == riverData.path.size() - 1) {
-				glm::vec2 d = riverData.path[i].pos - riverData.path[i - 1].pos;
-				dir = glm::normalize(glm::vec3(d.x, 0, d.y));
-			} else {
-				glm::vec2 d = riverData.path[i + 1].pos - riverData.path[i - 1].pos;
-				float len = glm::length(d);
-				if (len > 0.0001f) dir = glm::normalize(glm::vec3(d.x, 0, d.y));
-				else dir = glm::vec3(1, 0, 0);
-			}
-			if (glm::dot(riverData.path[i].tangent, riverData.path[i].tangent) > 1e-8f)
-				dir = glm::normalize(glm::vec3(riverData.path[i].tangent.x, 0.0f, riverData.path[i].tangent.y));
-			
-			glm::vec3 right = glm::normalize(glm::cross(dir, up));
-			glm::vec3 center(posX, posY + rOffset, posZ);
-
-			// Real surface normal from the downstream slope (river.frag uses it for flow speed
-			// and rapids foam; a constant 'up' made every river look like flat still water)
-			glm::vec3 surfaceNormal = up;
-			if (riverData.path.size() >= 2) {
-				size_t i0 = (i == 0) ? 0 : i - 1;
-				size_t i1 = std::min(i + 1, riverData.path.size() - 1);
-				float run = glm::length(riverData.path[i1].pos - riverData.path[i0].pos) * cellWorldSize;
-				if (run > 1e-4f) {
-					float slope = (surfaceHeight(i1) - surfaceHeight(i0)) / run; // < 0 downstream
-					glm::vec3 forward = glm::normalize(dir + up * slope);
-					surfaceNormal = glm::normalize(glm::cross(right, forward));
-					if (surfaceNormal.y < 0.0f) surfaceNormal = -surfaceNormal;
-				}
-			}
-			
-			// Its width, opening from a point at the spring (riverData.path: the channel's)
-			float currentWidth = riverData.path[i].width;
-
-			if (riverData.isMerged && i > riverData.path.size() - 6) {
-				float t = (float)(riverData.path.size() - 1 - i) / 5.0f;
-				currentWidth *= t;
-			}
-			
-			// UV: u = across the channel (river.frag; 0 / 1 at its edges, < 0 / > 1 under the banks),
-			// v = -1 - opacity at a lake mouth (-2 = the open river, -1 = faded out at the lake entry;
-			// meshes without the marker keep v >= 0)
-			float mouthFade = toLake[i] >= 0.0f ? glm::clamp(toLake[i] / MOUTH_FADE_METRES, 0.0f, 1.0f) : 1.0f;
-			float vCoord = -1.0f - std::min(mouthFade, glm::clamp(riverData.path[i].opacity, 0.0f, 1.0f));
-			const glm::vec3& n = surfaceNormal;
-
-			// A row across the river: ONE flat surface at the water's height - water finds its level,
-			// it never drapes over its bed nor bends down at its edges - reaching past the channel
-			// into the banks, which cut it along their contour: the shoreline is the terrain's own
-			// line (softened by the water's depth, river.frag). The way river tools build them
-			// (CryEngine, Arma, Unreal: the water wider than the river, the terrain decides what
-			// shows). Each side runs out to where its bank stands above the water, then a little
-			// under it, never on into a dip behind it (water there would float over lower ground),
-			// and on the inside of a bend never past its centre (the rows would fold over).
-			// Where no bank rises within reach (a low bank, a lake mouth) the edge dives a little
-			// under the ground and the lake instead.
-			float halfWidth = std::max(currentWidth * waterMeshWidthMultiplier, 0.05f);
-			float innerRadius = 1e9f;
-			int innerSide = 0;
-			{
-				const size_t w = (size_t)scaledCells(3.0f);
-				size_t a = i >= w ? i - w : 0, c = std::min(i + w, riverData.path.size() - 1);
-				glm::vec2 d1 = riverData.path[i].pos - riverData.path[a].pos, d2 = riverData.path[c].pos - riverData.path[i].pos;
-				float l1 = glm::length(d1), l2 = glm::length(d2);
-				if (l1 > 1e-5f && l2 > 1e-5f) {
-					d1 /= l1; d2 /= l2;
-					float angle = std::acos(glm::clamp(glm::dot(d1, d2), -1.0f, 1.0f));
-					if (angle > 1e-4f) {
-						innerRadius = 0.5f * (l1 + l2) * cellWorldSize / angle;
-						innerSide = (d1.x * d2.y - d1.y * d2.x) > 0.0f ? 1 : -1; // The side 'right' points to
-					}
-				}
-			}
-			const float waterY = center.y;
-			auto groundAt = [&](float side, float dist) {
-				glm::vec3 q = center + right * (side * dist);
-				return sampleCarvedTerrainAtWorld(q.x, q.z);
-			};
-			auto bankReach = [&](float side, bool& low) {
-				const float STEP = 0.25f, TUCK = 0.75f;
-				// ~ twice the river, at least 2 m and a grid cell and a half past it (the terrain's first
-				// vertices beside the channel hold the bank only at their own points: between them it
-				// dips toward the bed; the next ones stand clear of it)
-				float maxReach = halfWidth + std::max(std::max(2.0f, halfWidth), 1.5f * cellWorldSize);
-				if ((int)side == innerSide) maxReach = std::min(maxReach, std::max(innerRadius * 0.8f, halfWidth));
-				low = true;
-				float s = halfWidth * 0.5f, best = -1e30f, bestAt = halfWidth;
-				for (; s <= maxReach; s += STEP) {
-					float g = groundAt(side, s);
-					if (g >= waterY + 0.01f) { low = false; break; }
-					if (s >= halfWidth && g > best) { best = g; bestAt = s; }
-				}
-				if (low) {
-					// A bank a few centimetres under the water (the terrain's grid between its vertices):
-					// the surface ends flat on it, as good as transparent there (river.frag: depth fade)
-					if (best >= waterY - 0.05f) { low = false; return std::max(bestAt, halfWidth); }
-					// Really lower ground (a lake shore, the river it flows into): the edge goes under it
-					// far out, so the strip toward it barely tilts
-					return maxReach;
-				}
-				float reach = s;
-				for (float e = s + STEP; e <= std::min(s + TUCK, maxReach); e += STEP) {
-					if (groundAt(side, e) < waterY + 0.01f) break; // A dip behind the bank
-					reach = e;
-				}
-				return std::max(reach, halfWidth);
-			};
-			bool lowLeft = false, lowRight = false;
-			float reachLeft = bankReach(-1.0f, lowLeft), reachRight = bankReach(1.0f, lowRight);
-			bool atMouth = toLake[i] >= 0.0f;
-			if (!atMouth) {
-				lowBankSides += (lowLeft ? 1 : 0) + (lowRight ? 1 : 0);
-				bankSides += 2;
-			}
-
-			// Offsets across (metres, + = 'right'): under the left bank, the channel in 8 strips (the
-			// waves need the vertices), under the right bank
-			const int COLUMNS = 11;
-			float offsets[COLUMNS];
-			offsets[0] = -reachLeft;
-			for (int c = 0; c <= 8; c++) offsets[c + 1] = halfWidth * ((float)c / 4.0f - 1.0f);
-			offsets[COLUMNS - 1] = reachRight;
-			for (int c = 0; c < COLUMNS; c++) {
-				glm::vec3 p = center + right * offsets[c];
-				float u = 0.5f + 0.5f * offsets[c] / halfWidth;
-				bool lowEdge = (c == 0 && lowLeft) || (c == COLUMNS - 1 && lowRight);
-				if (lowEdge) {
-					float under = sampleCarvedTerrainAtWorld(p.x, p.z) - 0.1f;
-					if (lakeEntryIdx >= 0) under = std::min(under, lakeEntryLevel + lakeWaterOffset - 0.1f);
-					p.y = std::min(p.y, under);
-				}
-				riverMesh.AddVertex(p.x, p.y, p.z, u, vCoord, n.x, n.y, n.z, right.x, right.y, right.z, dir.x, dir.y, dir.z);
-			}
-
-			if (emittedVerts > 0)
-			{
-				int curr = baseIdx + emittedVerts * COLUMNS, prev = curr - COLUMNS;
-				for (int c = 0; c + 1 < COLUMNS; c++) {
-					riverMesh.AddTriangle(prev + c, curr + c + 1, curr + c);
-					riverMesh.AddTriangle(prev + c, prev + c + 1, curr + c + 1);
-				}
-			}
-			emittedVerts++;
-		}
-	}
-	if (bankSides > 0) {
-		char msg[96];
-		snprintf(msg, sizeof(msg), "; water reaches a bank on %.1f %% of its sides", 100.0 * (bankSides - lowBankSides) / bankSides);
-		result.info = riverStats + msg;
-	}
-
-	// 6b. Lake Meshes (Static)
-	std::vector<int> lakePixelList;
-	for (int i = 0; i < totalVerts; i++) if (lakeWaterLevel[i] > -1.0f) lakePixelList.push_back(i);
-	std::vector<int> expandedPixels = lakePixelList;
-	std::vector<bool> isExpanded(totalVerts, false);
-	for (int idx : lakePixelList) isExpanded[idx] = true;
-	for(int pass=0; pass<5; pass++) {
-		std::vector<int> currentPass = expandedPixels;
-		for (int idx : currentPass) {
-			for (int dz = -1; dz <= 1; dz++) {
-				for (int dx = -1; dx <= 1; dx++) {
-					int nx = (idx % gridRes) + dx; int nz = (idx / gridRes) + dz;
-					if (nx >= 0 && nx < gridRes && nz >= 0 && nz < gridRes) {
-						int nidx = nz * gridRes + nx;
-						if (!isExpanded[nidx]) { 
-							float waterLevel = lakeWaterLevel[idx];
-							// Into the banks only: terrain at or above the water hides the surface under it, so the
-							// shore follows the terrain's contour. Terrain BELOW the water that is not part of the lake
-							// lies past a rim (the basin's flood fill stopped there): water over it would float in the
-							// air, over a cliff or the next valley.
-							if (originalHeights[nidx] >= waterLevel) {
-								expandedPixels.push_back(nidx); isExpanded[nidx] = true; 
-								if (lakeWaterLevel[nidx] < 0) lakeWaterLevel[nidx] = waterLevel;
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	// River mouths: the lake was grown over the terrain as it was before the rivers were carved,
-	// so it stopped on a grid edge across each river channel - a straight line over deep water,
-	// where the shoreline fade (water depth) cannot hide it. Grow it a little further up every
-	// channel whose carved bed is still below the water, ring by ring, and fade it out over those
-	// rings (vertex UV, water.vert): the river and the lake cross-fade instead of meeting on a line.
-	const float MOUTH_FADE_METRES = 24.0f;
-	const int mouthRings = std::max(2, (int)std::ceil(MOUTH_FADE_METRES / std::max(cellWorldSize, 0.01f)));
-	std::vector<int> lakeRing(totalVerts, 0); // Rings grown up a channel (0 = the lake itself)
-	for (int ring = 1; ring <= mouthRings; ring++) {
-		std::vector<int> currentPass = expandedPixels;
-		for (int idx : currentPass) {
-			for (int dz = -1; dz <= 1; dz++) {
-				for (int dx = -1; dx <= 1; dx++) {
-					int nx = (idx % gridRes) + dx; int nz = (idx / gridRes) + dz;
-					if (nx < 0 || nx >= gridRes || nz < 0 || nz >= gridRes) continue;
-					int nidx = nz * gridRes + nx;
-					if (isExpanded[nidx]) continue;
-					if (data.vertices[nidx * 14 + 1] >= lakeWaterLevel[idx] + lakeWaterOffset - 0.05f) continue; // Bed above the water
-					// A channel the river cut into a bank: the ground was at or above the water before it was
-					// dug. Ground that was already lower is outside the basin (an outflow running downhill, a
-					// slope past the rim): the lake must not follow it.
-					if (originalHeights[nidx] < lakeWaterLevel[idx] - 0.05f) continue;
-					expandedPixels.push_back(nidx); isExpanded[nidx] = true;
-					lakeWaterLevel[nidx] = lakeWaterLevel[idx];
-					lakeRing[nidx] = ring;
-				}
-			}
-		}
-	}
-
-	// Shore skirt: two more rings into the banks, so the flat lake surface runs a little INTO them. The depth test then cuts it exactly along the terrain contour and the
-	// shader fades it over the first centimetres of depth. (Skipping every vertex above the water
-	// level instead ended the lake on whole grid cells short of the shore -> visible staircase.)
-	for (int ring = 0; ring < 2; ring++) {
-		std::vector<int> currentPass = expandedPixels;
-		for (int idx : currentPass) {
-			for (int dz = -1; dz <= 1; dz++) {
-				for (int dx = -1; dx <= 1; dx++) {
-					int nx = (idx % gridRes) + dx; int nz = (idx / gridRes) + dz;
-					if (nx < 0 || nx >= gridRes || nz < 0 || nz >= gridRes) continue;
-					int nidx = nz * gridRes + nx;
-					if (isExpanded[nidx]) continue;
-					// Into banks only (ground that stood at or above the water before the rivers were carved
-					// and smoothed), never onto lower ground past the basin's rim
-					if (originalHeights[nidx] < lakeWaterLevel[idx] - 0.05f) continue;
-					expandedPixels.push_back(nidx); isExpanded[nidx] = true;
-					if (lakeWaterLevel[nidx] < 0) lakeWaterLevel[nidx] = lakeWaterLevel[idx];
-					if (lakeRing[idx] > 0) lakeRing[nidx] = lakeRing[idx] + 1; // Past a channel: keeps fading
-				}
-			}
-		}
-	}
-
-	std::map<int, int> terrainToWaterIdx;
-	for (int idx : expandedPixels) {
-		float wLevel = lakeWaterLevel[idx];
-
-		float x_pos = data.vertices[idx * 14]; float z_pos = data.vertices[idx * 14 + 2];
-		float y_pos = wLevel + lakeWaterOffset;
-		// The lake's outermost vertices sink 40 cm under the ground: wherever the carved and
-		// smoothed banks ended up lower than the water, the surface still runs into them instead of
-		// ending in the open on a grid line (a straight cut)
-		bool border = false;
-		for (int dz = -1; dz <= 1 && !border; dz++) {
-			for (int dx = -1; dx <= 1 && !border; dx++) {
-				int nx = (idx % gridRes) + dx, nz = (idx / gridRes) + dz;
-				// Off the grid: the terrain's end is a shore, unless the water goes on beyond it (a chunk
-				// of an endless world: its neighbour has the rest of the lake; sunk there it split in two)
-				if (nx < 0 || nx >= gridRes || nz < 0 || nz >= gridRes) { if (!p.openEdges) border = true; }
-				else if (!isExpanded[nz * gridRes + nx]) border = true;
-			}
-		}
-		if (border) y_pos = std::min(y_pos, data.vertices[idx * 14 + 1] - 0.4f);
-		// UV: u = opacity at a river mouth (1 = the lake, 0 = its end up the channel), v = -1 marks
-		// a lake from this node for water.vert (other water meshes keep their own UVs)
-		float mouthFade = lakeRing[idx] > 0 ? glm::clamp(1.0f - (float)lakeRing[idx] / (float)mouthRings, 0.0f, 1.0f) : 1.0f;
-		lakeMesh.AddVertex(x_pos, y_pos, z_pos, mouthFade, -1.0f, 0, 1, 0, 1, 0, 0, 0, 0, 1);
-		terrainToWaterIdx[idx] = lakeMesh.GetVertexCount() - 1;
-	}
-	for (int idx : expandedPixels) {
-		int cx = idx % gridRes; int cz = idx / gridRes;
-		int r = cz * gridRes + (cx + 1); int b = (cz + 1) * gridRes + cx; int br = (cz + 1) * gridRes + (cx + 1);
-		if (cx < gridRes - 1 && cz < gridRes - 1) {
-			if (terrainToWaterIdx.count(idx) && terrainToWaterIdx.count(r) && terrainToWaterIdx.count(b) && terrainToWaterIdx.count(br)) {
-				lakeMesh.AddTriangle(terrainToWaterIdx[idx], terrainToWaterIdx[b], terrainToWaterIdx[r]);
-				lakeMesh.AddTriangle(terrainToWaterIdx[r], terrainToWaterIdx[b], terrainToWaterIdx[br]);
-			}
-		}
-	}
+	BuildWaterSurface(terrain, field, LakeCells{ level, cover, lakeMask }, p.openEdges, result.riverMesh, result.lakeMesh);
 	return result;
+}
+
+// The beds dug for the lakes, without steps (never raised: they keep their depth)
+void RiverNode::SmoothLakeBeds(MeshData& data, int gridRes, const std::vector<bool>& lakeMask, int passes)
+{
+	const float gridScale = std::max(1.0f, (float)(gridRes - 1) / 512.0f);
+	std::vector<float> was((size_t)gridRes * gridRes);
+	for (int pass = (int)std::lround((float)passes * gridScale * gridScale); pass > 0; pass--) {
+		for (size_t i = 0; i < was.size(); i++) was[i] = data.vertices[i * 14 + 1];
+		for (int z = 1; z + 1 < gridRes; z++) for (int x = 1; x + 1 < gridRes; x++) {
+			const int i = z * gridRes + x;
+			if (!lakeMask[i]) continue;
+			const float sum = was[i] * 4.0f + (was[i - 1] + was[i + 1] + was[i - gridRes] + was[i + gridRes]) * 2.0f
+				+ was[i - gridRes - 1] + was[i - gridRes + 1] + was[i + gridRes - 1] + was[i + gridRes + 1];
+			data.vertices[(size_t)i * 14 + 1] = std::min(sum / 16.0f, was[i]);
+		}
+	}
 }
 
 void RiverNode::RecomputeNormals(MeshData& data, int gridRes)

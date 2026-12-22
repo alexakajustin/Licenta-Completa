@@ -272,8 +272,6 @@ bool ChunkWorld::Begin(SceneManager& scene, GameObject* templateObject, std::str
 	if (m_WorldRiversWanted && river && m_Noise.valid && m_TemplateRot == glm::vec3(0.0f))
 	{
 		m_RiverApply = RiverNode::ApplyParams();
-		m_RiverApply.baseDepth = river->GetBaseDepth();
-		m_RiverApply.riverWaterOffset = river->GetRiverWaterOffset();
 		m_RiverApply.lakeWaterOffset = river->GetLakeWaterOffset();
 		m_RiverApply.smoothPasses = river->GetSmoothPasses();
 		m_RiverApply.recomputeNormals = false;
@@ -558,7 +556,7 @@ void ChunkWorld::ApplyWorldRivers(Job& job, GameObject* terrain, MeshData& md, S
 	// In the graphs' frame: metres, centred on the terrain's position (RiverNode works in it)
 	for (int i = 0; i < count; i++) { float* v = &md.vertices[(size_t)i * 14]; v[0] *= sc.x; v[1] *= sc.y; v[2] *= sc.z; }
 	const float x0 = md.vertices[0], z0 = md.vertices[2];
-	const float cell = md.vertices[14] - md.vertices[0];
+	const float cell = (md.vertices[(size_t)(g - 1) * 14] - md.vertices[0]) / (float)(g - 1);
 	const glm::vec2 wmin(origin.x + x0, origin.z + z0);
 	const glm::vec2 wmax = wmin + glm::vec2((float)(g - 1) * cell);
 	auto toGrid = [&](glm::vec2 w) { return (w - wmin) / cell; };
@@ -578,6 +576,7 @@ void ChunkWorld::ApplyWorldRivers(Job& job, GameObject* terrain, MeshData& md, S
 	// (the shore's distance from the world lattice: both sides of a border dig alike)
 	std::vector<float> lakeLevel(count, -1.0f);
 	std::vector<bool> lakeMask(count, false);
+	std::vector<float> lakeShore(count, -16.0f); // Metres from its shore (lakeShape)
 	const float step = m_Rivers.GetSettings().step;
 	auto cellKey = [](int i, int j) { return ((int64_t)i << 32) ^ (int64_t)(uint32_t)j; };
 	// A vertex's world position as both chunks sharing it compute it: to the millimetre (their
@@ -603,6 +602,36 @@ void ChunkWorld::ApplyWorldRivers(Job& job, GameObject* terrain, MeshData& md, S
 		return L.level - std::clamp(m_LakeDig, 0.0f, 50.0f) * t * t * (3.0f - 2.0f * t);
 	};
 
+	// A lake's shape: metres from its shore at w (> 0: under its water). The shore is the shared
+	// profile's own contour at the lake's level; its lattice nodes, smoothed (a quadratic B-spline
+	// over 3 x 3), only say which side of a saddle belongs to it, so it rounds off past its outlet
+	// instead of ending along the lattice's squares
+	auto lakeShape = [&](size_t l, glm::vec2 w, float base) {
+		const auto& L = lakes[l];
+		if (base >= L.level + 2.0f || w.x < L.boundsMin.x - step || w.y < L.boundsMin.y - step || w.x > L.boundsMax.x + step || w.y > L.boundsMax.y + step) return -16.0f;
+		const glm::dvec2 q = canon(w) / (double)step;
+		const glm::ivec2 n = latticeOf(w);
+		const float fx = (float)(q.x - n.x), fz = (float)(q.y - n.y);
+		const float wx[3] = { 0.5f * (0.5f - fx) * (0.5f - fx), 0.75f - fx * fx, 0.5f * (0.5f + fx) * (0.5f + fx) };
+		const float wz[3] = { 0.5f * (0.5f - fz) * (0.5f - fz), 0.75f - fz * fz, 0.5f * (0.5f + fz) * (0.5f + fz) };
+		float metres = 0.0f;
+		for (int j = 0; j < 3; j++) for (int i = 0; i < 3; i++) {
+			auto it = lakeCells[l].find(cellKey(n.x + i - 1, n.y + j - 1));
+			metres += wx[i] * wz[j] * (it != lakeCells[l].end() ? L.shore[it->second] : -0.5f * step);
+		}
+		return std::min(metres + 0.3f * step, (L.level - base) * 8.0f);
+	};
+	// The lake at w (-1: none). One basin can hold another, filled less high: the higher water covers it
+	auto lakeAt = [&](glm::vec2 w, float base, float& shore) {
+		int best = -1;
+		for (size_t l = 0; l < lakes.size(); l++) {
+			if (best >= 0 && lakes[l].level <= lakes[(size_t)best].level) continue;
+			const float s = lakeShape(l, w, base);
+			if (s > 0.0f) { best = (int)l; shore = s; }
+		}
+		return best;
+	};
+
 	// The ground both sides of a border agree on: the shared profile with the world's rivers and
 	// lakes cut into it (a simple channel and bank profile around the world's river points). The
 	// chunk's own carving fades into it over the last cells before its border.
@@ -615,12 +644,9 @@ void ChunkWorld::ApplyWorldRivers(Job& job, GameObject* terrain, MeshData& md, S
 		float base = m_Rivers.Height(w.x, w.y) * sc.y;
 		float h = base;
 		glm::ivec2 lc = latticeOf(w);
-		for (size_t l = 0; l < lakes.size(); l++)
-		{
-			if (base >= lakes[l].level) continue;
-			auto it = lakeCells[l].find(cellKey(lc.x, lc.y));
-			if (it != lakeCells[l].end()) h = std::min(h, lakeBed(lakes[l], lakes[l].shore[it->second]));
-		}
+		float shore = 0.0f;
+		const int lake = lakeAt(w, base, shore);
+		if (lake >= 0) h = std::min(h, lakeBed(lakes[(size_t)lake], shore));
 		float cut = 1e30f, bank = -1e30f;
 		bool inChannel = false;
 		int bi = (int)std::floor(w.x / bucket), bj = (int)std::floor(w.y / bucket);
@@ -651,10 +677,10 @@ void ChunkWorld::ApplyWorldRivers(Job& job, GameObject* terrain, MeshData& md, S
 		h = std::min(h, cut);
 		// A lake's rim: ground beside it lower than its water is raised into a bank that holds it
 		// (sloping away at ~27 degrees), as in the chunk's own ground (below)
-		for (size_t l = 0; l < lakes.size(); l++)
+		for (size_t l = 0; l < lakes.size() && lake < 0; l++)
 		{
 			const auto& L = lakes[l];
-			if (base >= L.level + 0.1f || lakeCells[l].count(cellKey(lc.x, lc.y))) continue;
+			if (base >= L.level + 0.1f) continue;
 			float nearest = 1e30f;
 			for (int dj = -3; dj <= 3; dj++)
 				for (int di = -3; di <= 3; di++)
@@ -669,22 +695,22 @@ void ChunkWorld::ApplyWorldRivers(Job& job, GameObject* terrain, MeshData& md, S
 	for (size_t l = 0; l < lakes.size(); l++)
 	{
 		const auto& L = lakes[l];
-		const auto& cells = lakeCells[l];
-		glm::vec2 a = glm::max(toGrid(L.boundsMin), glm::vec2(0.0f)), b = glm::min(toGrid(L.boundsMax), glm::vec2((float)(g - 1)));
+		glm::vec2 a = glm::max(toGrid(L.boundsMin - step), glm::vec2(0.0f)), b = glm::min(toGrid(L.boundsMax + step), glm::vec2((float)(g - 1)));
 		for (int z = (int)std::floor(a.y); z <= (int)std::ceil(b.y); z++)
 		{
 			for (int x = (int)std::floor(a.x); x <= (int)std::ceil(b.x); x++)
 			{
 				if (x < 0 || z < 0 || x >= g || z >= g) continue;
 				int i = z * g + x;
-				if (original[i] >= L.level || lakeMask[i]) continue;
+				if (original[i] >= L.level || (lakeMask[i] && lakeLevel[i] >= L.level)) continue;
 				glm::vec2 w = vertexWorld(x, z);
-				glm::ivec2 lc = latticeOf(w);
-				auto it = cells.find(cellKey(lc.x, lc.y));
-				if (it == cells.end()) continue;
+				const float shore = lakeShape(l, w, m_Rivers.Height(w.x, w.y) * sc.y);
+				if (!lakeMask[i]) lakeShore[i] = std::max(lakeShore[i], shore);
+				if (shore <= 0.0f) continue;
+				lakeShore[i] = shore;
 				lakeMask[i] = true;
 				lakeLevel[i] = L.level;
-				float bed = lakeBed(L, L.shore[it->second]);
+				float bed = lakeBed(L, shore);
 				float& h = md.vertices[(size_t)i * 14 + 1];
 				if (h > bed) h = bed;
 			}
@@ -696,7 +722,6 @@ void ChunkWorld::ApplyWorldRivers(Job& job, GameObject* terrain, MeshData& md, S
 	// ~27 degrees (a rim, a dam at worst), and counts as ground the water reaches up to
 	{
 		const int reach = 8; // Cells
-		{ char* nr = nullptr; size_t nrl = 0; _dupenv_s(&nr, &nrl, "CW_NORIM"); bool skip = nr != nullptr; free(nr); if (skip) goto noRim; } // TEMP
 		std::vector<float> rimLevel(count, -1e30f), rimDist(count, 1e30f);
 		std::vector<int> frontier;
 		for (int i = 0; i < count; i++) if (lakeMask[i]) { rimLevel[i] = lakeLevel[i]; rimDist[i] = 0.0f; frontier.push_back(i); }
@@ -712,8 +737,18 @@ void ChunkWorld::ApplyWorldRivers(Job& job, GameObject* terrain, MeshData& md, S
 						int nx = cx + dx, nz = cz + dz;
 						if ((dx == 0 && dz == 0) || nx < 0 || nz < 0 || nx >= g || nz >= g) continue;
 						int n = nz * g + nx;
-						if (lakeMask[n]) continue;
 						float dist = rimDist[c] + ((dx != 0 && dz != 0) ? 1.41421356f : 1.0f) * cell;
+						if (lakeMask[n])
+						{
+							// A lower lake right past it: the bank between the two stands in that one's water
+							if (rimLevel[c] < lakeLevel[n] + 0.05f || rimLevel[c] + 0.1f - std::max(dist - 1.5f * cell, 0.0f) * 0.5f <= lakeLevel[n]) continue;
+							lakeMask[n] = false;
+							lakeShore[n] = -16.0f;
+							rimLevel[n] = rimLevel[c];
+							rimDist[n] = dist;
+							next.push_back(n);
+							continue;
+						}
 						if (dist >= rimDist[n] - 1e-4f && rimLevel[c] <= rimLevel[n]) continue;
 						if (dist < rimDist[n]) rimDist[n] = dist;
 						rimLevel[n] = std::max(rimLevel[n], rimLevel[c]);
@@ -724,80 +759,68 @@ void ChunkWorld::ApplyWorldRivers(Job& job, GameObject* terrain, MeshData& md, S
 		}
 		for (int i = 0; i < count; i++)
 		{
-			if (lakeMask[i] || rimLevel[i] < -1e29f) continue;
-			float rim = rimLevel[i] + 0.1f - std::max(rimDist[i] - cell, 0.0f) * 0.5f;
+			if (rimLevel[i] < -1e29f) continue;
+			// Through the water's edge at one slope, under it and out of it: the waterline runs where
+			// the shape says. Between a bank and a bed far under it, it followed the grid in steps
+			const float beach = 0.4f;
+			if (lakeMask[i])
+			{
+				float& bed = md.vertices[(size_t)i * 14 + 1];
+				bed = std::max(bed, lakeLevel[i] - 0.03f - beach * lakeShore[i]);
+				continue;
+			}
+			// (Level over the first ring, its corners too: past a corner left lower no cell held the
+			// lake, and its edge hung from there down to its own bed)
+			float rim = rimLevel[i] + glm::clamp(-beach * lakeShore[i], 0.03f, 0.6f) - std::max(rimDist[i] - 1.5f * cell, 0.0f) * 0.5f;
 			float& h = md.vertices[(size_t)i * 14 + 1];
 			if (h < rim) { h = rim; original[i] = std::max(original[i], rim); }
 		}
 	}
-noRim:; // TEMP
 
-	// Rivers: the parts over this chunk (cut exactly at its border, with the world's direction
-	// there: the neighbour draws the same last row)
-	std::vector<RiverNode::RiverPath> paths;
-	const float hi = (float)(g - 1);
-	auto inside = [&](glm::vec2 q) { return q.x >= 0.0f && q.y >= 0.0f && q.x <= hi && q.y <= hi; };
+	// Rivers: the parts over this chunk and some way past its borders, so that both sides of a
+	// border see the same river around it and draw the same water there
+	std::vector<RiverCourse> paths;
+	const glm::vec2 frame(md.vertices[0], md.vertices[2]);
+	const float around = 110.0f / cell, hi = (float)(g - 1);     // Cells
+	auto inside = [&](glm::vec2 q) { return q.x >= -around && q.y >= -around && q.x <= hi + around && q.y <= hi + around; };
 	for (const auto& r : rivers)
 	{
-		RiverNode::RiverPath path;
-		auto toSpline = [&](const WorldRivers::Point& p, glm::vec2 q, glm::vec2 tangent) {
-			RiverNode::SplinePoint s;
-			s.pos = q;
-			s.volume = p.flow;
-			s.lakeLevel = p.lake >= 0 && p.lake < (int)lakes.size() ? lakes[p.lake].level : -1.0f;
-			s.width = p.width;
-			s.depth = p.depth;
-			s.height = p.water + 0.5f * p.depth;
-			s.tangent = tangent;
-			return s;
-		};
-		auto flush = [&](bool endsHere) {
-			if (path.path.size() >= 2) { path.isMerged = endsHere && r.merged; paths.push_back(path); }
-			path = RiverNode::RiverPath();
+		RiverCourse course;
+		float inLake = 0.0f;
+		auto flush = [&]() {
+			if (course.size() >= 2) { course = RiverChannel::Resample(course, 1.0f); RiverChannel::FinishCourse(course); paths.push_back(course); }
+			course.clear();
 		};
 		for (size_t i = 0; i < r.points.size(); i++)
 		{
-			glm::vec2 q = toGrid(r.points[i].pos);
-			bool in = inside(q);
-			if (i > 0)
-			{
-				glm::vec2 qp = toGrid(r.points[i - 1].pos);
-				bool inPrev = inside(qp);
-				if (in != inPrev)
-				{
-					// Where the segment crosses the border
-					float tCross = 0.0f;
-					float t0 = 0.0f, t1 = 1.0f;
-					for (int it = 0; it < 30; it++)
-					{
-						float tm = 0.5f * (t0 + t1);
-						bool inM = inside(glm::mix(qp, q, tm));
-						if (inM == inPrev) t0 = tm; else t1 = tm;
-					}
-					tCross = in ? t1 : t0;
-					WorldRivers::Point bp;
-					const auto& A = r.points[i - 1];
-					const auto& B = r.points[i];
-					bp.pos = glm::mix(A.pos, B.pos, tCross);
-					bp.water = glm::mix(A.water, B.water, tCross);
-					bp.width = glm::mix(A.width, B.width, tCross);
-					bp.depth = glm::mix(A.depth, B.depth, tCross);
-					bp.flow = glm::mix(A.flow, B.flow, tCross);
-					glm::vec2 d = B.pos - A.pos;
-					glm::vec2 tangent = glm::length(d) > 1e-6f ? d / glm::length(d) : glm::vec2(1.0f, 0.0f);
-					glm::vec2 bq = glm::clamp(toGrid(bp.pos), glm::vec2(0.0f), glm::vec2(hi));
-					path.path.push_back(toSpline(bp, bq, tangent));
-					if (!in) flush(false);
-				}
-			}
-			if (in) path.path.push_back(toSpline(r.points[i], q, glm::vec2(0.0f)));
+			const auto& w = r.points[i];
+			// Anywhere under a lake's water the river is that lake, whatever its own profile says
+			float shore = 0.0f;
+			int in = lakeAt(w.pos, m_Rivers.Height(w.pos.x, w.pos.y) * sc.y, shore);
+			if (in < 0 && w.lake < (int)lakes.size()) in = w.lake;
+			const bool lake = in >= 0;
+			inLake = lake ? inLake + (i > 0 ? glm::length(w.pos - r.points[i - 1].pos) : 0.0f) : 0.0f;
+			const glm::vec2 q = toGrid(w.pos);
+			if (!inside(q)) { flush(); continue; }
+			RiverPoint s;
+			s.pos = frame + q * cell;
+			s.width = std::max(w.width, 0.8f * cell);
+			s.depth = w.depth;
+			s.water = lake ? lakes[(size_t)in].level + m_RiverApply.lakeWaterOffset : w.water;
+			s.lake = glm::clamp(inLake / (4.0f * s.width), 0.0f, 1.0f);
+			// Even toward the border: how uneven depends on where the piece begins, which is not the
+			// same on its other side
+			const float border = std::min(std::min(std::abs(q.x), std::abs(hi - q.x)), std::min(std::abs(q.y), std::abs(hi - q.y))) * cell;
+			s.ragged = glm::smoothstep(20.0f, 60.0f, border);
+			course.push_back(s);
 		}
-		flush(true);
+		flush();
 	}
 
 	int lakeVerts = 0, crossings = 0;
 	for (bool b : lakeMask) lakeVerts += b ? 1 : 0;
-	for (const auto& pth : paths) for (const auto& sp : pth.path) if (glm::dot(sp.tangent, sp.tangent) > 0.0f) crossings++;
+	auto within = [&](const RiverPoint& sp) { const glm::vec2 q = (sp.pos - frame) / cell; return q.x >= 0.0f && q.y >= 0.0f && q.x <= hi && q.y <= hi; };
+	for (const auto& pth : paths) for (size_t i = 1; i < pth.size(); i++) if (within(pth[i]) != within(pth[i - 1])) crossings++;
 	printf("[ChunkWorld]   chunk %d,%d rivers: %zu in reach, %zu pieces over the chunk, %d border crossings, %zu lakes (%d vertices under water), network %.2f s\n",
 		job.x, job.z, rivers.size(), paths.size(), crossings, lakes.size(), lakeVerts, gatherSeconds);
 	if (!paths.empty() || !lakes.empty())
@@ -816,8 +839,7 @@ noRim:; // TEMP
 					h = glm::mix(h, sharedGround(vertexWorld(x, z)), wgt);
 				}
 		};
-		RiverNode::ApplyResult res = RiverNode::ApplyNetwork(md, g, glm::vec3(sc.x * m_LocalMax.x, sc.y, sc.z * m_LocalMax.y), params,
-			paths, lakeLevel, lakeMask, original);
+		RiverNode::ApplyResult res = RiverNode::ApplyNetwork(md, g, params, paths, lakeLevel, lakeMask, original);
 
 		// The water surfaces, like the River node's (in the terrain's frame at its position)
 		auto makeWater = [&](const std::string& name, MeshData& mesh, const std::string& matPath) {

@@ -54,13 +54,6 @@ static GLuint CreateTexture(GLenum internalFormat, GLenum filter, int size)
 	return tex;
 }
 
-static bool IsRiverMaterial(GameObject* obj)
-{
-	Material* m = obj->GetMaterial();
-	if (!m || !m->GetShader()) return false;
-	return m->GetShader()->GetVertexPath().find("river.vert") != std::string::npos;
-}
-
 static void DrawGeometry(GameObject* obj)
 {
 	if (obj->GetMesh()) obj->GetMesh()->RenderMesh();
@@ -247,18 +240,11 @@ void WaterFoamMap::Update(const std::vector<GameObject*>& waterObjects, const st
 	GLuint sid = surfaceShader.GetShaderID();
 	glUniformMatrix4fv(glGetUniformLocation(sid, "foamViewProj"), 1, GL_FALSE, glm::value_ptr(viewProj));
 	GLint modelLoc = glGetUniformLocation(sid, "model");
-	GLint riverLoc = glGetUniformLocation(sid, "isRiver");
-	GLint speedLoc = glGetUniformLocation(sid, "speedScale");
+	GLint waterLoc = glGetUniformLocation(sid, "isWater");
+	glUniform1i(waterLoc, 1);
 	for (GameObject* obj : waterObjects) {
 		glm::mat4 model = obj->GetWorldMatrix();
 		glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(model));
-		glUniform1i(riverLoc, IsRiverMaterial(obj) ? 1 : 0);
-		float speedScale = 1.0f;
-		if (Material* m = obj->GetMaterial()) {
-			auto it = m->GetFloats().find("material_waveSpeed");
-			if (it != m->GetFloats().end() && it->second > 0.0f) speedScale = it->second;
-		}
-		glUniform1f(speedLoc, speedScale);
 		DrawGeometry(obj);
 	}
 
@@ -268,7 +254,7 @@ void WaterFoamMap::Update(const std::vector<GameObject*>& waterObjects, const st
 	glClearColor(-1.0e6f, 0.0f, 0.0f, 0.0f);
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 	glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-	glUniform1i(riverLoc, 0);
+	glUniform1i(waterLoc, 0);
 	for (GameObject* obj : groundObjects) {
 		glm::mat4 model = obj->GetWorldMatrix();
 		glUniformMatrix4fv(modelLoc, 1, GL_FALSE, glm::value_ptr(model));

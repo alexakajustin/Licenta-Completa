@@ -191,7 +191,7 @@ void Renderer::DirectionalShadowMapPass(DirectionalLight* light, SceneManager& s
 
 	float sw = (float)csm->GetShadowWidth();
 	float sh = (float)csm->GetShadowHeight();
-	float time = (float)glfwGetTime();
+	float time = FrameTime();
 	auto& groups = scene.GetInstancedGroups();
 
 	// 2. Each cascade draws only what can land in its own box
@@ -249,7 +249,7 @@ void Renderer::OmniShadowMapPass(PointLight* light, SceneManager& scene, const G
 
 	float sw = (float)light->GetShadowMap()->GetShadowWidth();
 	float sh = (float)light->GetShadowMap()->GetShadowHeight();
-	float time = (float)glfwGetTime();
+	float time = FrameTime();
 
 	// Calculate all 6 face view-projection matrices
 	std::vector<glm::mat4> lightMatrices = light->CalculateLightTransform();
@@ -321,7 +321,7 @@ void Renderer::RenderPass(const glm::mat4& projection, const glm::mat4& view,
 {
 	DebugOverlay* profiler = DebugOverlay::GetInstance();
 	if (profiler) profiler->BeginObject("[Sky cubemap]", 0);
-	UpdateProceduralSkybox(mainLight, gs, (float)glfwGetTime());
+	UpdateProceduralSkybox(mainLight, gs, FrameTime());
 	if (profiler) profiler->EndObject();
 
 	// Reflection probes of the reflective objects: captured once, then a few faces per frame
@@ -397,7 +397,7 @@ void Renderer::RenderPass(const glm::mat4& projection, const glm::mat4& view,
 	// Scene objects with Frustum Culling
 	Frustum liveFrustum = Frustum::CreateFrustumFromMatrix(projection * view);
 	const Frustum* activeFrustum = debugFrustum ? debugFrustum : &liveFrustum;
-	float time = (float)glfwGetTime();
+	float time = FrameTime();
 
 	// Pass instanced shaders to scene manager for GPU-driven rendering
 	scene.SetCullShader(&instancedCullShader);
@@ -496,7 +496,7 @@ void Renderer::ReflectionPass(const glm::mat4& projection, const glm::mat4& view
 	mainShader.SetDirectionalShadowColorMap(20);
 
 	Frustum frustum = Frustum::CreateFrustumFromMatrix(projection * reflectedView);
-	float time = (float)glfwGetTime();
+	float time = FrameTime();
 
 	// Render opaque scene objects only (no transparent/water) with clip plane active
 	scene.RenderAll(projection, reflectedView, reflectedCamPos, &mainLight, pointLights, pointLightCount, spotLights, spotLightCount, time, &frustum, nullptr, (float)fbw, (float)fbh, this, 0, 0, 0, reflectionClipPlane, glm::mat4(1.0f), gs);
@@ -514,6 +514,11 @@ void Renderer::ReflectionPass(const glm::mat4& projection, const glm::mat4& view
 		glUniform4f(clipPlaneLoc, 0.0f, 0.0f, 0.0f, 1.0f);
 	}
 	scene.SetWaterClipUniforms(mainShader.GetShaderID(), false);
+}
+
+float Renderer::FrameTime() const
+{
+	return frameTime >= 0.0f ? frameTime : (float)glfwGetTime();
 }
 
 Shader* Renderer::GetInstancedShader(Shader* original)
@@ -868,7 +873,7 @@ void Renderer::RenderCubemapFace(GLuint cubemapId, GLuint cubemapFBO, const glm:
 	scene.RenderAll(
 		captureProj, captureView, capturePos,
 		&mainLight, pointLights, pointLightCount, spotLights, spotLightCount,
-		(float)glfwGetTime(), &faceFrustum, nullptr,
+		FrameTime(), &faceFrustum, nullptr,
 		(float)PROBE_SIZE, (float)PROBE_SIZE,
 		this, 0, 0, 0,
 		glm::vec4(0, 0, 0, 1), glm::mat4(1.0f), gs);
@@ -910,7 +915,7 @@ void Renderer::UpdateCameraProbe(const glm::vec3& cameraPos, SceneManager& scene
 	}
 
 	// A new round from where the camera is: it moved away, or the light / clouds had time to change
-	double now = glfwGetTime();
+	double now = FrameTime();
 	bool moved = glm::distance(cameraPos, p.position) > 8.0f;
 	if (p.dirtyFaces == 0 && (moved || now - p.roundStarted > 3.0)) {
 		p.position = cameraPos;

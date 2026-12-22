@@ -365,6 +365,7 @@ TEST_CASE("GI scenes")
 		simTime += dt;
 		glfwSetTime(simTime);	// The renderer's clock (water, wind) runs at the fixed step too
 		scene.UpdateImpostors(&gs);
+		renderer.SetFrameTime(simTime);
 		renderer.UpdateWind(&gs, dt);
 		glm::mat4 sceneProj = taa.BeginFrame(proj, view, W, H, gs.taaEnabled, fbo);
 		Mark("setup");
@@ -625,7 +626,7 @@ TEST_CASE("GI scenes")
 					for (int v = 0; v < m.GetVertexCount(); v++) {
 						glm::vec3 p = glm::vec3(w * glm::vec4(m.vertices[(size_t)v * 14], m.vertices[(size_t)v * 14 + 1], m.vertices[(size_t)v * 14 + 2], 1.0f));
 						float fx = std::fmod(std::abs(p.x - 1000.0f), 2000.0f), fz = std::fmod(std::abs(p.z - 1000.0f), 2000.0f);
-						if (std::min(fx, 2000.0f - fx) < 30.0f || std::min(fz, 2000.0f - fz) < 30.0f) rows.push_back({ p, (int)r });
+						if (std::min(fx, 2000.0f - fx) < 0.02f || std::min(fz, 2000.0f - fz) < 0.02f) rows.push_back({ p, (int)r });
 					}
 				}
 				int matched = 0, unmatched = 0; float worstXZ = 0.0f, worstY = 0.0f; glm::vec3 twin(0.0f);
@@ -636,8 +637,8 @@ TEST_CASE("GI scenes")
 						float dxz = glm::length(glm::vec2(a.p.x - b.p.x, a.p.z - b.p.z));
 						if (dxz < best) { best = dxz; dy = std::abs(a.p.y - b.p.y); }
 					}
-					if (best < 0.05f) { if (matched == 0) { twin = a.p; printf("[GIS] river twin at (%.1f %.1f %.1f)", a.p.x, a.p.y, a.p.z); printf("%c", 10); } matched++; worstXZ = std::max(worstXZ, best); worstY = std::max(worstY, dy); }
-					else unmatched++;
+					if (best < 0.05f) { if (matched == 0) { twin = a.p; printf("[GIS] river twin at (%.1f %.1f %.1f)", a.p.x, a.p.y, a.p.z); printf("%c", 10); } matched++; if (dy > 0.05f) { printf("[GIS]   step %.2f m at (%.1f %.1f %.1f) %s", dy, a.p.x, a.p.y, a.p.z, rivers[a.owner]->GetName().c_str()); printf("%c", 10); } worstXZ = std::max(worstXZ, best); worstY = std::max(worstY, dy); }
+					else { unmatched++; if (unmatched % 9 == 1) { printf("[GIS]   no twin: (%.2f %.2f %.2f) %s, nearest %.2f", a.p.x, a.p.y, a.p.z, rivers[a.owner]->GetName().c_str(), best); printf("%c", 10); } }
 				}
 				printf("[GIS] river water on borders: %zu vertices, %d with a twin across (worst %.3f m apart, %.3f m in height), %d without", rows.size(), matched, worstXZ, worstY, unmatched);
 				printf("%c", 10);
@@ -668,25 +669,29 @@ TEST_CASE("GI scenes")
 						float hl = glm::mix(glm::mix(H(ix, iz), H(ix + 1, iz), tx), glm::mix(H(ix, iz + 1), H(ix + 1, iz + 1), tx), tz);
 						return glm::vec3(t->GetWorldMatrix() * glm::vec4(0.0f, hl, 0.0f, 1.0f)).y;
 					};
-					int rowsChecked = 0, floating = 0, shown = 0; float worstGap = 0.0f;
+					int rowsChecked = 0, floating = 0, shown = 0, nearBorder = 0, listed = 0, gaps[16] = {}; float worstGap = 0.0f; glm::vec3 worstPos(0.0f), lastFar(0.0f);
 					for (auto* o : scene.GetObjects()) {
 						if (o->GetName().rfind("River_Water", 0) != 0 || !o->GetVisible()) continue;
 						const MeshData& m = o->GetCPUMeshData();
 						glm::mat4 w = o->GetWorldMatrix();
-						for (int v = 5; v < m.GetVertexCount(); v += 11) {	// Column 5 of 11: the centre line
+						for (int v = 0; v < m.GetVertexCount(); v++) {	// Mid-channel
+							if (m.vertices[(size_t)v * 14 + 3] > -1.5f || m.vertices[(size_t)v * 14 + 9] > 0.05f) continue;
 							glm::vec3 pw = glm::vec3(w * glm::vec4(m.vertices[(size_t)v * 14], m.vertices[(size_t)v * 14 + 1], m.vertices[(size_t)v * 14 + 2], 1.0f));
 							float gnd = groundAt(pw.x, pw.z);
 							if (gnd < -1e8f) continue;
 							rowsChecked++;
 							float gap = pw.y - gnd;
-							worstGap = std::max(worstGap, gap);
+							if (gap > worstGap) { worstGap = gap; worstPos = pw; }
+							const float edge = 1000.0f - std::max(std::abs(pw.x - 2000.0f * std::round(pw.x / 2000.0f)), std::abs(pw.z - 2000.0f * std::round(pw.z / 2000.0f)));
+							if (gap > 2.5f) { nearBorder += edge < 35.0f ? 1 : 0; gaps[std::min((int)gap, 15)]++; if (gap > 5.0f && glm::distance(lastFar, pw) > 40.0f && listed < 14) { listed++; lastFar = pw; printf("[GIS]   far over the ground: %.1f m at (%.1f %.1f %.1f), %.0f m from the border, depth %.1f", gap, pw.x, pw.y, pw.z, edge, m.vertices[(size_t)v * 14 + 8]); printf("%c", 10); } }
 							if (gap > 2.5f) {
 								floating++;
 								if (shown < 8) { printf("[GIS]   floating river %.1f m over the ground at (%.1f %.1f %.1f) %s", gap, pw.x, pw.y, pw.z, o->GetName().c_str()); printf("%c", 10); shown++; }
 							}
 						}
 					}
-					printf("[GIS] river centre rows: %d, %d more than 2.5 m over the ground (worst %.1f m)", rowsChecked, floating, worstGap);
+					printf("[GIS] river centre rows: %d, %d more than 2.5 m over the ground (worst %.1f m at %.1f %.1f %.1f), %d of them near a border; 3+ %d 4+ %d 5+ %d 7+ %d", rowsChecked, floating, worstGap, worstPos.x, worstPos.y, worstPos.z, nearBorder,
+						floating - gaps[2], floating - gaps[2] - gaps[3], floating - gaps[2] - gaps[3] - gaps[4], floating - gaps[2] - gaps[3] - gaps[4] - gaps[5] - gaps[6]);
 					printf("%c", 10);
 				}
 				{	// Walls of water: lake triangles that are not flat (an edge hung down to lower ground)

@@ -92,13 +92,14 @@ void Shader::CreateFromString(const char* vertexCode, const char* tcsCode, const
 
 void Shader::CreateFromFiles(const char* vertexLocation, const char* fragmentLocation)
 {
-	// Rivers are tessellated (river.tcs / river.tes give the surface its shape), whichever
-	// material or saved scene names only their vertex and fragment shaders
+	// Water is tessellated (its shape near the camera: water_tess_eval.glsl), whichever material or
+	// saved scene names only its vertex and fragment shaders
 	{
-		std::string v = vertexLocation;
-		size_t at = v.rfind("river.vert");
-		if (at != std::string::npos && at + 10 == v.size()) {
-			std::string tcs = v.substr(0, at) + "river.tcs", tes = v.substr(0, at) + "river.tes";
+		const std::string v = vertexLocation;
+		const size_t dot = v.size() > 5 ? v.size() - 5 : 0, name = v.find_last_of("/\\") == std::string::npos ? 0 : v.find_last_of("/\\") + 1;
+		const std::string file = v.substr(name);
+		if (file == "water.vert" || file == "river.vert") {
+			const std::string tcs = v.substr(0, dot) + ".tcs", tes = v.substr(0, dot) + ".tes";
 			if (std::ifstream(tcs).good() && std::ifstream(tes).good()) {
 				CreateFromFiles(vertexLocation, tcs.c_str(), tes.c_str(), fragmentLocation);
 				return;

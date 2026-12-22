@@ -567,6 +567,7 @@ void Application::Run()
 		// Tree impostors: bakes the missing ones (one per frame) before any pass draws them;
 		// plants learn how they move in the wind, and the wind advances one frame
 		sceneManager.UpdateImpostors(&graphicsSettings);
+		renderer.SetFrameTime((float)glfwGetTime());
 		renderer.UpdateWind(&graphicsSettings, deltaTime);
 
 		// Shadow passes

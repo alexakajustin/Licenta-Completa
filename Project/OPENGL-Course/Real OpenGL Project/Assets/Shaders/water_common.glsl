@@ -1,7 +1,6 @@
 /**
  * @file water_common.glsl
- * @brief The water model rivers (river.frag) and lakes (water.frag) share: one surface, so a
- * river flowing into a lake has the same colour, reflection and foam on both sides of the junction.
+ * @brief What water_surface.glsl shades with: ripples, reflections, foam, light in the water.
  *
  * Include it after the stage's inputs (FragPos, NormalWorld, ...).
  */
@@ -77,7 +76,8 @@ uniform sampler2D fogReflectionDepth;   // Depth of the planar reflection (mirro
 uniform int fogReflectionDepthValid;
 
 // One surface model for rivers and lakes, so a river's mouth blends into the lake without a seam
-// (it started from "Where the River Goes" by Paul Malin, shadertoy.com/view/Xl2XRW, CC BY-NC-SA 3.0):
+// (its first version, since rewritten, started from "Where the River Goes" by Paul Malin,
+// shadertoy.com/view/Xl2XRW):
 //  - ripples: a tileable ripple spectrum (water_ripple_normal.glsl) cut into cells, each turned to
 //    the local current plus the wind's drift and carried along it (directional flow maps, Valve /
 //    Catlike Coding), steeper with the wind's chop and the current's turbulence; the current is
@@ -262,6 +262,31 @@ float FlowingFoamPattern(vec2 p, vec2 dpdx, vec2 dpdy, vec2 velocity, float foot
     return 0.58 + (mix(b, a, w) - 0.58) / sqrt(w * w + (1.0 - w) * (1.0 - w));
 }
 
+// White water: the foam pattern smeared along the current (its bubbles are drawn out into streaks the
+// faster it runs) and carried by it. One pattern turned to the current would have to turn with
+// every bend and swim; taps along the current need no axes at all. 0..1, mean about a half
+float WhiteWaterPattern(vec2 p, vec2 dpdx, vec2 dpdy, vec2 velocity, float footprint)
+{
+    const float CYCLE = 0.9;
+    float speed = length(velocity);
+    vec2 along = speed > 0.05 ? velocity / speed : vec2(0.0);
+    float a = fract(time / CYCLE), b = fract(time / CYCLE + 0.5), w = 1.0 - abs(1.0 - 2.0 * a);
+    vec2 pa = p - velocity * CYCLE * (a - 0.5) + CycleOffset(floor(time / CYCLE), 7.0);
+    vec2 pb = p - velocity * CYCLE * (b - 0.5) + CycleOffset(floor(time / CYCLE + 0.5), 53.0);
+    // The taps of the two copies interleave, and start at another place in every pixel: evenly
+    // spaced ones print the pattern several times over
+    float reach = clamp(speed * 0.11, 0.05, 0.34), jitter = Hash21(gl_FragCoord.xy) - 0.5;
+    float sum = 0.0;
+    for (int k = 0; k < 6; k++) {
+        vec2 o = along * reach * ((float(k) + jitter) / 2.5 - 1.0), h = along * reach * 0.2;
+        sum += mix(textureGrad(waterFoamPattern, (pb + o + h) * 0.42, dpdx * 0.42, dpdy * 0.42).r,
+                   textureGrad(waterFoamPattern, (pa + o - h) * 0.42, dpdx * 0.42, dpdy * 0.42).r, w);
+    }
+    float fine = mix(textureGrad(waterFoamPattern, pb * 1.3, dpdx * 1.3, dpdy * 1.3).g, textureGrad(waterFoamPattern, pa * 1.3, dpdx * 1.3, dpdy * 1.3).g, w);
+    float pattern = 0.58 + (sum / 6.0 - 0.58) * 2.1 / sqrt(w * w + (1.0 - w) * (1.0 - w)) + (fine - 0.58) * 0.35;
+    return clamp(mix(pattern, 0.58, smoothstep(0.05, 0.25, footprint) * 0.7), 0.0, 1.0);
+}
+
 struct WaterSample { vec3 color; float alpha; };
 
 // The sun's light focused by the ripples on the bed, 'depth' metres under the surface at 'bed'
@@ -283,7 +308,7 @@ float Caustics(vec3 bed, float depth, vec3 toSun, vec2 drift, float footprint)
     return max(1.0 + (min(a, b) / mean - 0.75) * waterCaustics * fade * 0.6, 0.3);
 }
 
-WaterSample ShadeWater(vec3 N, float roughness, vec3 reflectionColor, float extraFoam, vec2 foamVelocity, float shoreWaves)
+WaterSample ShadeWater(vec3 N, float roughness, vec3 reflectionColor, float whiteWater, vec2 foamVelocity, float shoreWaves)
 {
     WaterSample ws;
     vec3 viewDir = normalize(eyePosition - surfacePos);
@@ -307,10 +332,11 @@ WaterSample ShadeWater(vec3 N, float roughness, vec3 reflectionColor, float extr
 
     // --- Beer-Lambert absorption + in-scattering ---
     float absorbScale = (material_waterDepthScale > 0.0 ? material_waterDepthScale : 0.3) / 0.3;
-    vec3 absorption = vec3(0.45, 0.075, 0.055) * absorbScale;      // per meter: red dies first
+    // Per metre: water itself takes the red; what a forest's streams carry (peat, leaves) takes the blue
+    vec3 absorption = vec3(0.24, 0.14, 0.20) * absorbScale;
     vec3 transmittance = exp(-absorption * refrThickness);
-    vec3 shallowCol = material_waterColorShallow.rgb == vec3(0.0) ? vec3(0.06, 0.32, 0.36) : material_waterColorShallow.rgb;
-    vec3 deepCol = material_waterColorDeep.rgb == vec3(0.0) ? vec3(0.01, 0.07, 0.10) : material_waterColorDeep.rgb;
+    vec3 shallowCol = material_waterColorShallow.rgb == vec3(0.0) ? vec3(0.038, 0.048, 0.035) : material_waterColorShallow.rgb;
+    vec3 deepCol = material_waterColorDeep.rgb == vec3(0.0) ? vec3(0.010, 0.018, 0.014) : material_waterColorDeep.rgb;
     float deepness = 1.0 - exp(-refrThickness * 0.08 * absorbScale);
     vec3 scatter = mix(shallowCol, deepCol, deepness);
     // In-scattered light is lit by the sun/sky like everything else
@@ -318,7 +344,10 @@ WaterSample ShadeWater(vec3 N, float roughness, vec3 reflectionColor, float extr
     // In the shade of a cloud, a tree or a bank the water loses its sun glint and sunlit colour
     float shade = SunVisibility(surfacePos, 4);
     float cloudSun = CloudShadow(surfacePos) * shade;
-    float skyLight = directionalLight.base.ambientIntensity + directionalLight.base.diffuseIntensity * max(sunDir.y, 0.0) * cloudSun;
+    // (The sky and bounced light that really get here: dim under trees, in a gorge. In the shade the
+    // flat ambient made the water glow)
+    vec3 ambientLight = GIAmbient(surfacePos, vec3(0.0, 1.0, 0.0), viewDir, directionalLight.base.colour * directionalLight.base.ambientIntensity);
+    vec3 insideLight = ambientLight + directionalLight.base.colour * directionalLight.base.diffuseIntensity * max(sunDir.y, 0.0) * cloudSun;
     vec2 fpx = dFdx(surfacePos.xz), fpy = dFdy(surfacePos.xz);
     float footprint = sqrt(max((abs(fpx.x) + abs(fpy.x)) * (abs(fpx.y) + abs(fpy.y)), 1e-12));  // Metres per pixel
     // Sunlight on the bed, focused by the ripples (the sun's share of its light)
@@ -328,7 +357,7 @@ WaterSample ShadeWater(vec3 N, float roughness, vec3 reflectionColor, float extr
                        / max(directionalLight.base.ambientIntensity + directionalLight.base.diffuseIntensity * cloudSun, 1e-3);
         refracted *= mix(1.0, Caustics(surfacePos - viewDir * refrThickness, bedDepth, sunDir, vec2(0.0), footprint), sunShare);
     }
-    vec3 underwater = refracted * transmittance + scatter * directionalLight.base.colour * skyLight * (1.0 - transmittance);
+    vec3 underwater = refracted * transmittance + scatter * insideLight * (1.0 - transmittance);
 
     // --- Fresnel (Schlick, F0 = 0.02); rough water reflects a little less at grazing angles ---
     float fPow = material_fresnelPower > 0.0 ? material_fresnelPower : 5.0;
@@ -367,23 +396,35 @@ WaterSample ShadeWater(vec3 N, float roughness, vec3 reflectionColor, float extr
     float trail = exp(-sincePassed / 1.4) * 0.75;
     float shoreMask = max(frontLine, trail) * (1.0 - smoothstep(0.6, 1.0, s)) * shoreWaves;
     // Weak sources (a little turbulence) only cloud the water; froth needs real churning
-    float mask = smoothstep(0.06, 1.0, max(shoreMask, max(SampleFoamMap(surfacePos), extraFoam))) * wet;
+    float mask = smoothstep(0.06, 1.0, max(shoreMask, SampleFoamMap(surfacePos))) * wet;
+    float white = smoothstep(0.08, 0.95, whiteWater) * wet;
     float foam = 0.0;
-    if (mask > 0.0) {   // Most of the surface has none: its pattern and light are not worked out there
-        float pattern = FlowingFoamPattern(surfacePos.xz, fpx, fpy, foamVelocity, DetailFootprint(max(abs(fpx.x) + abs(fpy.x), abs(fpx.y) + abs(fpy.y))));
-        foam = FoamCoverage(mask, pattern, FoamBlur(footprint));
+    if (max(mask, white) > 0.0) {   // Most of the surface has none: its pattern and light are not worked out there
+        float pixel = max(abs(fpx.x) + abs(fpy.x), abs(fpx.y) + abs(fpy.y));
+        float pattern = 0.58;
+        if (mask > 0.0) {
+            pattern = FlowingFoamPattern(surfacePos.xz, fpx, fpy, foamVelocity, DetailFootprint(pixel));
+            foam = FoamCoverage(mask, pattern, FoamBlur(footprint));
+        }
+        if (white > 0.0) {
+            // Streaks that close up into a sheet where it is whitest, and come apart downstream
+            float streaks = WhiteWaterPattern(surfacePos.xz, fpx, fpy, foamVelocity, DetailFootprint(pixel));
+            float t = mix(0.98, 0.18, white), soft = mix(0.2, 0.45, FoamBlur(footprint));
+            foam = max(foam, smoothstep(t - soft, t + soft, streaks) * smoothstep(0.0, 0.25, white));
+            pattern = max(pattern, streaks);
+        }
         vec3 foamCol = material_foamColor.rgb == vec3(0.0) ? vec3(1.0) : material_foamColor.rgb;
-        // Froth is a rough diffuse layer (albedo ~0.75), lit like everything around it: the sky and
+        // Froth is a rough diffuse layer (albedo ~0.85), lit like everything around it: the sky and
         // bounced light that actually reach it (GI probes: dim under trees, in a gorge) and the sun
         // where it reaches it (its shadows, the clouds). Lit by the flat ambient it glowed in the shade.
         vec3 foamN = normalize(vec3(N.x * 3.0, 1.0, N.z * 3.0));
-        vec3 foamAmbient = GIAmbient(surfacePos, vec3(0.0, 1.0, 0.0), viewDir, directionalLight.base.colour * directionalLight.base.ambientIntensity);
         vec3 foamSun = directionalLight.base.colour * directionalLight.base.diffuseIntensity
                      * (0.3 + 0.7 * max(dot(foamN, sunDir), 0.0)) * max(sunDir.y, 0.0) * cloudSun;
-        vec3 foamLit = foamCol * 0.75 * (foamAmbient + foamSun);
-        // Aerated water: air bubbles under the froth whiten the water itself (milky white water)
-        color = mix(color, foamLit * 0.8, mask * 0.3);
-        color = mix(color, foamLit * (0.85 + 0.15 * pattern), foam * 0.8);
+        vec3 foamLit = foamCol * 0.85 * (ambientLight + foamSun);
+        // Air beaten into the water whitens the water itself: milky, a little green
+        float air = max(mask * 0.3, white * 0.5);
+        color = mix(color, foamLit * vec3(0.62, 0.78, 0.76), air);
+        color = mix(color, foamLit * (0.75 + 0.3 * pattern), foam * mix(0.8, 0.95, white));
     }
 
     // --- Soft shoreline: the surface fades into the terrain over the first few cm of depth ---
@@ -810,7 +851,9 @@ vec3 WaterReflection(vec3 N, vec3 viewDir, float roughness, float dist)
 
     float skyFog = max(fogRange - dist, 0.0);
     float reflectance = 0.02 + 0.98 * pow(1.0 - max(dot(N, viewDir), 0.0), 5.0);
-    float planarWeight = waterReflectionValid == 1 ? 1.0 - smoothstep(0.5, 3.0, abs(dot(waterReflectionPlane.xyz, surfacePos) + waterReflectionPlane.w)) : 0.0;
+    // (The ray is followed through the mirror from where this water really is, so it holds for the pools
+    // above and below as well, as far as the mirror has what stands around them: reflection_clip.glsl)
+    float planarWeight = waterReflectionValid == 1 ? 1.0 - smoothstep(7.0, 13.0, abs(dot(waterReflectionPlane.xyz, surfacePos) + waterReflectionPlane.w)) : 0.0;
 
     vec3 reflection = vec3(0.0);
     float travelled = skyFog;   // How far the reflected light came (fog along it)
