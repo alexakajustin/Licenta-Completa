@@ -1,3 +1,6 @@
+#define NOMINMAX
+#include <Windows.h>
+#include <shellapi.h>
 #include "Editor/EditorUI.h"
 #include "Application.h"
 #include "Core/InputHandler.h"
@@ -37,6 +40,12 @@
 #include <glm/gtc/type_ptr.hpp>
 #include <filesystem>
 #include "Editor/ScriptReference.h"
+#include "Editor/EditorSession.h"
+#include "Editor/EditorTheme.h"
+#include "Editor/EditorLog.h"
+#include "Rendering/GraphicsPresets.h"
+#include "Rendering/InstancedGroup.h"
+#include <unordered_map>
 
 EditorUI::EditorUI()
 {
@@ -152,7 +161,7 @@ void EditorUI::DrawVec2Control(const std::string& label, float& v1, float& v2, c
 	ImGui::PushID(label.c_str());
 
 	ImGui::Text(label.c_str());
-	ImGui::SameLine(70.0f);
+	ImGui::SameLine(ImGui::GetFontSize() * 5.0f);
 
 	float totalWidth = ImGui::GetContentRegionAvail().x;
 	float inputWidth = (totalWidth - 5.0f) / 2.0f;
@@ -185,7 +194,7 @@ bool EditorUI::DrawVec3Control(const std::string& label, glm::vec3& values, floa
 	ImGui::PushID(label.c_str());
 
 	ImGui::Text(label.c_str());
-	ImGui::SameLine(70.0f);
+	ImGui::SameLine(ImGui::GetFontSize() * 5.0f);
 	
 	// Calculate width AFTER indenting, so elements fit perfectly without overflowing
 	float totalWidth = ImGui::GetContentRegionAvail().x;
@@ -194,24 +203,24 @@ bool EditorUI::DrawVec3Control(const std::string& label, glm::vec3& values, floa
 	ImGui::PushItemWidth(inputWidth);
 	
 	// X
-	ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
-	if (ImGui::DragFloat("##X", &values.x, speed, 0.0f, 0.0f, "X:%.4f")) changed = true;
+	ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::AxisX);
+	if (ImGui::DragFloat("##X", &values.x, speed, 0.0f, 0.0f, "X %.3f")) changed = true;
 	ImGui::PopStyleColor();
 	if (ImGui::IsItemClicked(1)) { values.x = resetValue; changed = true; }
 	
 	ImGui::SameLine(0, 5);
 	
 	// Y
-	ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.4f, 1.0f, 0.4f, 1.0f));
-	if (ImGui::DragFloat("##Y", &values.y, speed, 0.0f, 0.0f, "Y:%.4f")) changed = true;
+	ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::AxisY);
+	if (ImGui::DragFloat("##Y", &values.y, speed, 0.0f, 0.0f, "Y %.3f")) changed = true;
 	ImGui::PopStyleColor();
 	if (ImGui::IsItemClicked(1)) { values.y = resetValue; changed = true; }
 	
 	ImGui::SameLine(0, 5);
 	
 	// Z
-	ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.4f, 0.4f, 1.0f, 1.0f));
-	if (ImGui::DragFloat("##Z", &values.z, speed, 0.0f, 0.0f, "Z:%.4f")) changed = true;
+	ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::AxisZ);
+	if (ImGui::DragFloat("##Z", &values.z, speed, 0.0f, 0.0f, "Z %.3f")) changed = true;
 	ImGui::PopStyleColor();
 	if (ImGui::IsItemClicked(1)) { values.z = resetValue; changed = true; }
 
@@ -244,7 +253,10 @@ void EditorUI::HandleAssetDrop(SceneManager& scene, glm::vec3 spawnPos)
 			if (loadedMat) {
 				int sel = scene.GetSelectedIndex();
 				if (sel >= 0 && sel < (int)scene.GetObjects().size()) {
+					const std::string before = SceneSerializer::SnapshotObject(scene.GetObjects()[sel]);
 					scene.GetObjects()[sel]->SetMaterial(loadedMat);
+					scene.GetUndoManager().PushAction(std::make_unique<InspectorObjectAction>(&scene, scene.GetObjects()[sel], before,
+						SceneSerializer::SnapshotObject(scene.GetObjects()[sel]), "Apply Material"));
 				}
 			}
 		}
@@ -297,289 +309,146 @@ void EditorUI::CommitChange(SceneManager& scene, const std::string& desc)
 	discreteBeforeSnapshot.clear();
 }
 
-void EditorUI::WindowState::CheckMaximize(int windowID)
-{
-	// Detect double click on title bar
-	if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
-	{
-		ImVec2 mousePos = ImGui::GetIO().MousePos;
-		ImVec2 windowPos = ImGui::GetWindowPos();
-		float titleBarHeight = ImGui::GetTextLineHeightWithSpacing();
-
-		// Check if click was in the title bar area
-		if (mousePos.y >= windowPos.y && mousePos.y <= windowPos.y + titleBarHeight)
-		{
-			if (maximizedWindowID == windowID)
-				maximizedWindowID = -1; // Minimize
-			else
-				maximizedWindowID = windowID; // Maximize
-		}
-	}
-}
-
-
-void EditorUI::UpdateLayoutLogic()
-{
-	if (ImGui::GetIO().DisplaySize.x <= 0) return;
-	if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_NoMouse) return; // Disable layout changes while scene is focused
-	if (windowState.maximizedWindowID != -1) return; // Disable splitters while maximized
-	if (ImGui::IsDragDropActive()) { // Disable splitters while dragging items
-		windowState.activeSplitterID = -1;
-		return;
-	}
-
-	// Universal Fix: If any ImGui widget is active (slider, scrollbar, etc.), ignore splitters
-	if (ImGui::IsAnyItemActive() && windowState.activeSplitterID == -1) return;
-
-	// Layout math is relative to the main window; ImGui mouse is in desktop coordinates (multi-viewport)
-	ImVec2 mousePos = ImVec2(ImGui::GetIO().MousePos.x - ImGui::GetMainViewport()->Pos.x, ImGui::GetIO().MousePos.y - ImGui::GetMainViewport()->Pos.y);
-	bool mousePressed = ImGui::IsMouseDown(0);
-	float winWidth = ImGui::GetIO().DisplaySize.x;
-	float winHeight = ImGui::GetIO().DisplaySize.y;
-	float menuHeight = ImGui::GetFrameHeight(); // Use accurate frame height
-	float contentHeight = winHeight - menuHeight;
-
-	// Occlusion check: Are we hovering over a floating window (not tiled)?
-	ImGuiWindow* hovered = GImGui->HoveredWindow;
-	bool occluded = false;
-	if (hovered != nullptr) {
-		const char* name = hovered->Name;
-		bool isTiled = (strcmp(name, "Scene") == 0 || strcmp(name, "Scene Hierarchy") == 0 || 
-					    strcmp(name, "Inspector") == 0 || strcmp(name, "Project") == 0 || 
-					    strcmp(name, "Node Editor") == 0 || strcmp(name, "CPU Debug") == 0 ||
-						strcmp(name, "Scene Viewport") == 0); // Include internal names if any
-		
-		// If hovering something that isn't a tiled panel, it occludes the splitters
-		if (!isTiled) occluded = true;
-	}
-
-
-
-	// Handle Dragging
-	if (windowState.activeSplitterID != -1) {
-		if (!mousePressed) {
-			windowState.activeSplitterID = -1;
-		} else {
-			if (windowState.activeSplitterID == 0) { // SplitX1
-				windowState.leftWidth = mousePos.x;
-				float minX = windowState.minPanelWidth;
-				float maxX = winWidth - windowState.rightWidth - windowState.minPanelWidth;
-				if (windowState.leftWidth < minX) windowState.leftWidth = minX;
-				if (windowState.leftWidth > maxX) windowState.leftWidth = maxX;
-			}
-			else if (windowState.activeSplitterID == 1) { // SplitX2
-				float rightX = mousePos.x;
-				float minX = windowState.leftWidth + windowState.minPanelWidth;
-				float maxX = winWidth - windowState.minPanelWidth;
-				if (rightX < minX) rightX = minX;
-				if (rightX > maxX) rightX = maxX;
-				windowState.rightWidth = winWidth - rightX;
-			}
-			else if (windowState.activeSplitterID == 2) { // SplitY_L
-				windowState.leftHeightRatio = (mousePos.y - menuHeight) / contentHeight;
-				float minY = windowState.minPanelHeight / contentHeight;
-				float maxY = 1.0f - minY;
-				if (windowState.leftHeightRatio < minY) windowState.leftHeightRatio = minY;
-				if (windowState.leftHeightRatio > maxY) windowState.leftHeightRatio = maxY;
-			}
-			else if (windowState.activeSplitterID == 3) { // SplitY_M
-				windowState.midHeightRatio = (mousePos.y - menuHeight) / contentHeight;
-				float minY = windowState.minPanelHeight / contentHeight;
-				float maxY = 1.0f - minY;
-				if (windowState.midHeightRatio < minY) windowState.midHeightRatio = minY;
-				if (windowState.midHeightRatio > maxY) windowState.midHeightRatio = maxY;
-			}
-			else if (windowState.activeSplitterID == 4) { // SplitY_R
-				windowState.rightHeightRatio = (mousePos.y - menuHeight) / contentHeight;
-				float minY = windowState.minPanelHeight / contentHeight;
-				float maxY = 1.0f - minY;
-				if (windowState.rightHeightRatio < minY) windowState.rightHeightRatio = minY;
-				if (windowState.rightHeightRatio > maxY) windowState.rightHeightRatio = maxY;
-			}
-		}
-	}
-
-	// Handle Hit-Testing (only if not already dragging and NOT occluded)
-	if (windowState.activeSplitterID == -1 && mousePressed && !occluded) {
-		float hitBuffer = 2.0f; // Don't allow hits right at the menu border
-
-		// SplitX1
-		if (abs(mousePos.x - windowState.leftWidth) < 5.0f && mousePos.y > menuHeight + hitBuffer) windowState.activeSplitterID = 0;
-		// SplitX2
-		else if (abs(mousePos.x - (winWidth - windowState.rightWidth)) < 5.0f && mousePos.y > menuHeight + hitBuffer) windowState.activeSplitterID = 1;
-		// SplitY_L (Left Column)
-		else if (mousePos.x < windowState.leftWidth && abs(mousePos.y - (menuHeight + contentHeight * windowState.leftHeightRatio)) < 5.0f) windowState.activeSplitterID = 2;
-		// SplitY_M (Middle Column)
-		else if (mousePos.x > windowState.leftWidth && mousePos.x < (winWidth - windowState.rightWidth) && 
-				 abs(mousePos.y - (menuHeight + contentHeight * windowState.midHeightRatio)) < 5.0f) windowState.activeSplitterID = 3;
-		// SplitY_R (Right Column)
-		else if (mousePos.x > (winWidth - windowState.rightWidth) && 
-				 abs(mousePos.y - (menuHeight + contentHeight * windowState.rightHeightRatio)) < 5.0f) windowState.activeSplitterID = 4;
-	}
-
-}
-
-void EditorUI::UpdateLayoutVisual()
-{
-	if (windowState.maximizedWindowID != -1) return; // Hide splitters while maximized
-	if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_NoMouse) return; // Hide everything while scene is focused
-	if (ImGui::IsDragDropActive()) return; // Hide splitters while dragging items
-	if (ImGui::IsAnyItemActive() && windowState.activeSplitterID == -1) return; // Hide while interacting with widgets
-
-	ImVec2 displaySize = ImGui::GetIO().DisplaySize;
-	float winWidth = displaySize.x;
-	float winHeight = displaySize.y;
-	float menuHeight = ImGui::GetFrameHeight();
-	float contentHeight = winHeight - menuHeight;
-	// Layout math is relative to the main window; ImGui mouse/draw lists are in desktop coordinates (multi-viewport)
-	const ImVec2 vpOrigin = ImGui::GetMainViewport()->Pos;
-	ImVec2 mousePos = ImVec2(ImGui::GetIO().MousePos.x - vpOrigin.x, ImGui::GetIO().MousePos.y - vpOrigin.y);
-	ImDrawList* fgDraw = ImGui::GetForegroundDrawList();
-	const int splitterVtxStart = fgDraw->VtxBuffer.Size;
-
-	float hitBuffer = 2.0f; // Visual safe zone
-
-	// Occlusion check for visuals
-	ImGuiWindow* hoveredWindow = GImGui->HoveredWindow;
-	bool occluded = false;
-	if (hoveredWindow != nullptr) {
-		const char* name = hoveredWindow->Name;
-		bool isTiled = (strcmp(name, "Scene") == 0 || strcmp(name, "Scene Hierarchy") == 0 || 
-					    strcmp(name, "Inspector") == 0 || strcmp(name, "Project") == 0 || 
-					    strcmp(name, "Node Editor") == 0 || strcmp(name, "CPU Debug") == 0);
-		if (!isTiled) occluded = true;
-	}
-
-	// Cursor and Highlights
-	int hoverID = -1;
-	if (windowState.activeSplitterID == -1 && !occluded) {
-
-		if (abs(mousePos.x - windowState.leftWidth) < 5.0f && mousePos.y > menuHeight + hitBuffer) hoverID = 0;
-		else if (abs(mousePos.x - (winWidth - windowState.rightWidth)) < 5.0f && mousePos.y > menuHeight + hitBuffer) hoverID = 1;
-		else if (mousePos.x < windowState.leftWidth && abs(mousePos.y - (menuHeight + contentHeight * windowState.leftHeightRatio)) < 5.0f) hoverID = 2;
-		else if (mousePos.x > windowState.leftWidth && mousePos.x < (winWidth - windowState.rightWidth) && 
-				 abs(mousePos.y - (menuHeight + contentHeight * windowState.midHeightRatio)) < 5.0f) hoverID = 3;
-		else if (mousePos.x > (winWidth - windowState.rightWidth) && 
-				 abs(mousePos.y - (menuHeight + contentHeight * windowState.rightHeightRatio)) < 5.0f) hoverID = 4;
-	} else {
-
-		hoverID = windowState.activeSplitterID;
-	}
-
-	if (hoverID == 0 || hoverID == 1) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-	else if (hoverID == 2 || hoverID == 3 || hoverID == 4) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-
-	// Highlight Active/Hovered
-
-	ImU32 highlightColor = ImGui::GetColorU32(windowState.activeSplitterID != -1 ? ImVec4(0.6f, 0.3f, 0.8f, 1.0f) : ImVec4(0.6f, 0.3f, 0.8f, 0.5f));
-	if (hoverID == 0) fgDraw->AddRectFilled(ImVec2(windowState.leftWidth - 2, menuHeight + hitBuffer), ImVec2(windowState.leftWidth + 2, winHeight), highlightColor);
-	if (hoverID == 1) fgDraw->AddRectFilled(ImVec2(winWidth - windowState.rightWidth - 2, menuHeight + hitBuffer), ImVec2(winWidth - windowState.rightWidth + 2, winHeight), highlightColor);
-	if (hoverID == 2) fgDraw->AddRectFilled(ImVec2(0, menuHeight + contentHeight * windowState.leftHeightRatio - 2), ImVec2(windowState.leftWidth, menuHeight + contentHeight * windowState.leftHeightRatio + 2), highlightColor);
-	if (hoverID == 3) fgDraw->AddRectFilled(ImVec2(windowState.leftWidth, menuHeight + contentHeight * windowState.midHeightRatio - 2), ImVec2(winWidth - windowState.rightWidth, menuHeight + contentHeight * windowState.midHeightRatio + 2), highlightColor);
-	if (hoverID == 4) fgDraw->AddRectFilled(ImVec2(winWidth - windowState.rightWidth, menuHeight + contentHeight * windowState.rightHeightRatio - 2), ImVec2(winWidth, menuHeight + contentHeight * windowState.rightHeightRatio + 2), highlightColor);
-
-	// Highlights were drawn in main-window space: move them to desktop space
-	for (int vi = splitterVtxStart; vi < fgDraw->VtxBuffer.Size; vi++) { fgDraw->VtxBuffer[vi].pos.x += vpOrigin.x; fgDraw->VtxBuffer[vi].pos.y += vpOrigin.y; }
-
-}
-
-
-
-
 void EditorUI::Render(SceneManager& scene, const glm::mat4& projection, const glm::mat4& view, const glm::vec3& cameraPos, GLuint sceneTextureID, Camera* camera, const InputHandler* inputHandler, GLuint gameTextureID, bool isPlaying)
 {
-	int bufferWidth, bufferHeight;
-	glfwGetFramebufferSize(glfwGetCurrentContext(), &bufferWidth, &bufferHeight);
-
-	RenderHierarchy(scene, bufferHeight, camera);
+	sceneKeys = false;	// Each panel of the scene says if it has the focus
+	// Only the viewport (F11): the other panels are not drawn, the dock space keeps their places
+	if (!windowState.viewportOnly) RenderHierarchy(scene, camera);
 	RenderViewport(scene, projection, view, cameraPos, sceneTextureID, camera, inputHandler, gameTextureID, isPlaying);
-	RenderInspector(scene, bufferWidth, bufferHeight);
+	if (!windowState.viewportOnly) RenderInspector(scene);
 
 	TrackSettingsHistory(scene);
 
-	// === Global Undo/Redo (works from ANY window) ===
-	if (!ImGui::GetIO().WantTextInput) { // Don't intercept when typing in text fields
-		if (ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z)) {
-			scene.GetUndoManager().Undo();
-		}
-		if (ImGui::GetIO().KeyCtrl && ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z)) {
-			scene.GetUndoManager().Redo();
-		}
-		if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Y)) {
-			scene.GetUndoManager().Redo();
-		}
-	}
+	Shortcuts(scene, camera, isPlaying);
 }
 
-
-
-void EditorUI::UpdateViewportMetadata()
+// Keys that work wherever the focus is. The node and script editors have their own copy, paste,
+// delete and save: those are left to them
+void EditorUI::Shortcuts(SceneManager& scene, Camera* camera, bool isPlaying)
 {
-	ImVec2 displaySize = ImGui::GetIO().DisplaySize;
-	float winWidth = displaySize.x;
-	float winHeight = displaySize.y;
-	float menuHeight = ImGui::GetFrameHeight();
+	ImGuiIO& io = ImGui::GetIO();
+	if (ImGui::IsKeyPressed(ImGuiKey_F1, false) && session) session->shortcutsOpen = !session->shortcutsOpen;
+	if (ImGui::IsKeyPressed(ImGuiKey_F11, false)) windowState.viewportOnly = !windowState.viewportOnly;
+	if (ImGui::IsKeyPressed(ImGuiKey_F5, false) && !windowState.isScriptEditorFocused) pendingPlayAction = isPlaying ? PlayAction::Stop : PlayAction::Play;
+	if (io.WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
+	// The game takes the keys
+	if (isPlaying && windowState.activeViewportTab == 1 && glfwGetInputMode(glfwGetCurrentContext(), GLFW_CURSOR) == GLFW_CURSOR_DISABLED) return;
 
-	// Scene Viewport (to update metadata)
-	ImVec2 pos(windowState.leftWidth, menuHeight);
-	ImVec2 size(winWidth - windowState.leftWidth - windowState.rightWidth, (winHeight - menuHeight) * windowState.midHeightRatio);
-
-	if (windowState.maximizedWindowID == 1) { // Scene Maximized
-		pos = ImVec2(0, menuHeight);
-		size = ImVec2(winWidth, winHeight - menuHeight);
-	} else if (windowState.maximizedWindowID != -1) { // Something ELSE is maximized
-		return; // Completely skip the Scene window
+	const bool ctrl = io.KeyCtrl, shift = io.KeyShift;
+	auto pressed = [](ImGuiKey key) { return ImGui::IsKeyPressed(key, false); };
+	if (!windowState.isScriptEditorFocused) {
+		if (ctrl && !shift && ImGui::IsKeyPressed(ImGuiKey_Z)) scene.GetUndoManager().Undo();
+		if (ctrl && ((shift && ImGui::IsKeyPressed(ImGuiKey_Z)) || ImGui::IsKeyPressed(ImGuiKey_Y))) scene.GetUndoManager().Redo();
+		if (ctrl && pressed(ImGuiKey_S)) pendingSceneAction = shift ? SceneAction::SaveAs : SceneAction::Save;
+		if (ctrl && pressed(ImGuiKey_O)) pendingSceneAction = SceneAction::Open;
+		if (ctrl && pressed(ImGuiKey_N)) pendingSceneAction = SceneAction::New;
 	}
-
-	ImGui::SetNextWindowPos(ImVec2(pos.x + ImGui::GetMainViewport()->Pos.x, pos.y + ImGui::GetMainViewport()->Pos.y), ImGuiCond_Always);
-	ImGui::SetNextWindowSize(size, ImGuiCond_Always);
-	ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoTitleBar;
-
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-	bool viewportHostOpen = ImGui::Begin("##ViewportHost", nullptr, windowFlags);
-	ImGui::PopStyleVar();
-
-	if (viewportHostOpen)
-	{
-		windowState.CheckMaximize(1); // Scene ID = 1
-
-		ImVec2 panelSize = ImGui::GetContentRegionAvail();
-		// We no longer calculate viewportPos and viewportSize here because they don't account for the TabBar.
-		// They are updated properly inside RenderViewport, meaning input will use 1-frame delayed (but accurate) positions.
-		viewportHovered = ImGui::IsWindowHovered();
+	if (!sceneKeys) return;	// The hierarchy, the viewport or the inspector has the focus
+	const bool flying = glfwGetInputMode(glfwGetCurrentContext(), GLFW_CURSOR) == GLFW_CURSOR_DISABLED;
+	if (flying) return;
+	if (ctrl && pressed(ImGuiKey_C)) scene.CopySelected();
+	if (ctrl && pressed(ImGuiKey_X)) { scene.CopySelected(); DeleteSelection(scene); }
+	if (ctrl && pressed(ImGuiKey_V)) scene.Paste();
+	if (ctrl && pressed(ImGuiKey_D)) scene.DuplicateSelected();
+	if (ctrl && pressed(ImGuiKey_A)) {
+		scene.ClearSelection();
+		for (int i = 0; i < (int)scene.GetObjects().size(); i++) scene.SetSelectedIndex(i, true);
 	}
-	ImGui::End();
+	if (pressed(ImGuiKey_Delete)) DeleteSelection(scene);
+	if (pressed(ImGuiKey_F2)) renaming = scene.GetSelectedIndex(), renameFocus = true;
+	if (!ctrl && pressed(ImGuiKey_F)) FocusSelection(scene, camera);
+	if (!ctrl && pressed(ImGuiKey_H)) ToggleVisible(scene, scene.GetSelectedObjectIndices());
 }
 
+void EditorUI::DeleteSelection(SceneManager& scene)
+{
+	bool instances = false;
+	for (auto* group : scene.GetInstancedGroups()) if (group && !group->selectedInstanceIndices.empty()) instances = true;
+	if (!scene.GetSelectedObjectIndices().empty() || instances) { scene.DeleteSelectedObjects(); return; }
+	for (int i : scene.GetSelectedLightIndices())
+		if (i >= 0 && i < (int)scene.GetLights().size() && scene.GetLights()[i]->GetLightType() == LightType::Directional)
+			EditorLog::Toast(EditorLog::Level::Warning, "The sun cannot be deleted. Lower its intensity to turn it off.");
+	if (!scene.GetSelectedLightIndices().empty()) scene.DeleteSelectedLights();
+}
+
+void EditorUI::ToggleVisible(SceneManager& scene, const std::vector<int>& indices)
+{
+	auto& objects = scene.GetObjects();
+	bool show = false;	// Some hidden: all shown
+	for (int i : indices) if (i >= 0 && i < (int)objects.size() && !objects[i]->GetVisible()) show = true;
+	for (int i : indices) {
+		if (i < 0 || i >= (int)objects.size() || objects[i]->GetVisible() == show) continue;
+		const std::string before = SceneSerializer::SnapshotObject(objects[i]);
+		objects[i]->SetVisible(show);
+		scene.GetUndoManager().PushAction(std::make_unique<InspectorObjectAction>(&scene, objects[i], before,
+			SceneSerializer::SnapshotObject(objects[i]), show ? "Show object" : "Hide object"));
+	}
+}
+
+// The camera keeps its angle and backs away until the selection fits
+void EditorUI::FocusSelection(SceneManager& scene, Camera* camera)
+{
+	if (!camera) return;
+	glm::vec3 lo(1e30f), hi(-1e30f);
+	auto add = [&](const glm::vec3& a, const glm::vec3& b2) {
+		if (!std::isfinite(a.x + a.y + a.z + b2.x + b2.y + b2.z) || a.x > b2.x || glm::length(b2 - a) > 1e8f) return;
+		lo = glm::min(lo, a);
+		hi = glm::max(hi, b2);
+	};
+	std::function<void(GameObject*)> addObject = [&](GameObject* obj) {
+		glm::vec3 a, b2;
+		obj->GetWorldBounds(a, b2);
+		if ((obj->GetMesh() || obj->GetModel())) add(a, b2);
+		else { const glm::vec3 at = glm::vec3(obj->GetWorldMatrix()[3]); add(at, at); }
+		for (GameObject* child : obj->GetChildren()) addObject(child);
+	};
+	for (int i : scene.GetSelectedObjectIndices()) if (i >= 0 && i < (int)scene.GetObjects().size()) addObject(scene.GetObjects()[i]);
+	for (int i : scene.GetSelectedLightIndices())
+		if (i >= 0 && i < (int)scene.GetLights().size())
+			if (glm::vec3* p = scene.GetLights()[i]->GetPositionPtr()) add(*p - glm::vec3(1.0f), *p + glm::vec3(1.0f));
+	if (lo.x > hi.x) return;
+	camera->Frame((lo + hi) * 0.5f, glm::clamp(glm::length(hi - lo) * 0.5f / std::sin(glm::radians(26.0f)), 2.0f, 5000.0f));
+}
+
+// Where something new goes: on what is in the middle of the view, or a few metres ahead
+glm::vec3 EditorUI::SpawnPoint(Camera* camera)
+{
+	if (!camera) return glm::vec3(0.0f);
+	glm::vec3 hit;
+	const glm::vec3 eye = camera->getCameraPosition();
+	if (surfaceAt && surfaceAt(viewportSize * 0.5f, hit) && glm::length(hit - eye) < 60.0f) return hit;
+	return eye + camera->getCameraDirection() * 10.0f;
+}
+
+void EditorUI::CreateLight(SceneManager& scene, LightType type, const glm::vec3& at)
+{
+	const size_t before = scene.GetLights().size();
+	scene.CreateLight(type, at + glm::vec3(0.0f, 2.0f, 0.0f));
+	if (scene.GetLights().size() == before)
+		EditorLog::Toast(EditorLog::Level::Warning, type == LightType::Point ? "The scene already has 3 point lights, the most it can have." : "The scene already has 3 spot lights, the most it can have.");
+}
 
 void EditorUI::RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Camera* camera, bool isPlaying)
 {
-	glm::vec3 spawnPos = camera ? camera->getCameraPosition() + camera->getCameraDirection() * 10.0f : glm::vec3(0.0f);
 	if (ImGui::BeginMainMenuBar())
 	{
 		if (ImGui::BeginMenu("File"))
 		{
-			if (ImGui::MenuItem("New Scene"))
+			if (ImGui::MenuItem("New Scene", "Ctrl+N")) pendingSceneAction = SceneAction::New;
+			if (ImGui::MenuItem("Open...", "Ctrl+O")) pendingSceneAction = SceneAction::Open;
+			if (ImGui::BeginMenu("Open Recent", session && !session->Recent().empty()))
 			{
-				pendingSceneAction = SceneAction::New;
+				for (const std::string& path : session->Recent())
+					if (ImGui::MenuItem(path.c_str())) { pendingSceneAction = SceneAction::Load; pendingScenePath = path; }
+				ImGui::EndMenu();
 			}
-			if (ImGui::MenuItem("Save Scene"))
-			{
-				std::string path = SceneSerializer::SaveFileDialog();
-				if (!path.empty())
-				{
-					pendingSceneAction = SceneAction::Save;
-					pendingScenePath = path;
-				}
-			}
-			if (ImGui::MenuItem("Load Scene"))
-			{
-				std::string path = SceneSerializer::OpenFileDialog();
-				if (!path.empty())
-				{
-					pendingSceneAction = SceneAction::Load;
-					pendingScenePath = path;
-				}
+			ImGui::Separator();
+			if (ImGui::MenuItem("Save", "Ctrl+S", false, !isPlaying)) pendingSceneAction = SceneAction::Save;
+			if (ImGui::MenuItem("Save As...", "Ctrl+Shift+S", false, !isPlaying)) pendingSceneAction = SceneAction::SaveAs;
+			if (session) {
+				ImGui::SetNextItemWidth(90.0f);
+				ImGui::SliderInt("Automatic copies", &session->autosaveMinutes, 0, 30, session->autosaveMinutes ? "%d min" : "off");
+				if (ImGui::IsItemHovered()) ImGui::SetTooltip("Unsaved changes are copied to the Autosave folder this often ");
 			}
 			ImGui::Separator();
 			if (ImGui::MenuItem("Exit", "Alt+F4")) { glfwSetWindowShouldClose(glfwGetCurrentContext(), true); }
@@ -603,76 +472,86 @@ void EditorUI::RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Came
 			{
 				scene.GetUndoManager().Redo();
 			}
+			ImGui::Separator();
+			const bool any = !scene.GetSelectedObjectIndices().empty() || !scene.GetSelectedLightIndices().empty();
+			if (ImGui::MenuItem("Cut", "Ctrl+X", false, any)) { scene.CopySelected(); DeleteSelection(scene); }
+			if (ImGui::MenuItem("Copy", "Ctrl+C", false, any)) scene.CopySelected();
+			if (ImGui::MenuItem("Paste", "Ctrl+V")) scene.Paste();
+			if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, any)) scene.DuplicateSelected();
+			if (ImGui::MenuItem("Delete", "Del", false, any)) DeleteSelection(scene);
+			ImGui::Separator();
+			if (ImGui::MenuItem("Look at Selection", "F", false, any)) FocusSelection(scene, camera);
 			ImGui::EndMenu();
 		}
 
 		if (ImGui::BeginMenu("GameObject"))
 		{
-			if (ImGui::MenuItem("Create Empty")) { scene.CreateGameObject("Empty Object", spawnPos); }
-			ImGui::Separator();
-			if (ImGui::MenuItem("3D Object -> Plane")) { scene.CreateGameObject("Plane", spawnPos); }
-			if (ImGui::MenuItem("3D Object -> Cube")) { scene.CreateGameObject("Cube", spawnPos); }
-			if (ImGui::MenuItem("3D Object -> Sphere")) { scene.CreateGameObject("Sphere", spawnPos); }
-			if (ImGui::MenuItem("3D Object -> Planet")) { scene.CreateGameObject("Planet", spawnPos); }
-			ImGui::Separator();
-			if (ImGui::BeginMenu("Light"))
-			{
-				if (ImGui::MenuItem("Point Light")) { scene.CreateLight(LightType::Point, spawnPos); }
-				if (ImGui::MenuItem("Spot Light")) { scene.CreateLight(LightType::Spot, spawnPos); }
-				ImGui::EndMenu();
-			}
+			CreateMenu(scene, camera);
 			ImGui::EndMenu();
 		}
 
 		if (ImGui::BeginMenu("Window"))
 		{
-			ImGui::MenuItem("Scene Hierarchy", nullptr, &windowState.isHierarchyOpen);
+			ImGui::MenuItem("Hierarchy", nullptr, &windowState.isHierarchyOpen);
 			ImGui::MenuItem("Inspector", nullptr, &windowState.isInspectorOpen);
-			ImGui::MenuItem("Project (Asset Browser)", nullptr, &windowState.isAssetBrowserOpen);
+			ImGui::MenuItem("Project", nullptr, &windowState.isAssetBrowserOpen);
+			ImGui::MenuItem("Console", nullptr, &windowState.isConsoleOpen);
+			ImGui::MenuItem("Graphics Settings", nullptr, &windowState.isGraphicsSettingsOpen);
+			ImGui::Separator();
 			ImGui::MenuItem("Node Editor", nullptr, &windowState.isNodeEditorOpen);
 			ImGui::MenuItem("Node Builder", nullptr, &windowState.isNodeBuilderOpen);
 			ImGui::MenuItem("Script Editor", nullptr, &windowState.isScriptEditorOpen);
 			ImGui::Separator();
-			ImGui::MenuItem("Debug Overlay", nullptr, &windowState.isDebugOverlayOpen);
+			ImGui::MenuItem("Profiler", nullptr, &windowState.isDebugOverlayOpen);
 			ImGui::Separator();
-			ImGui::MenuItem("Graphics Settings", nullptr, &windowState.isGraphicsSettingsOpen);
-			
-			if (ImGui::BeginMenu("Layout"))
+			ImGui::MenuItem("Only the Viewport", "F11", &windowState.viewportOnly);
+			if (session && ImGui::BeginMenu("Interface Size"))
 			{
-				if (ImGui::MenuItem("Reset Layout"))
-				{
-					windowState.isHierarchyOpen = true;
-					windowState.isInspectorOpen = true;
-					windowState.isAssetBrowserOpen = true;
-					windowState.isNodeEditorOpen = true;
-					windowState.isDebugOverlayOpen = true;
-
-					windowState.leftWidth = 260.0f;
-					windowState.rightWidth = 450.0f;
-					windowState.leftHeightRatio = 0.4f;
-					windowState.midHeightRatio = 0.75f;
-					windowState.rightHeightRatio = 0.75f;
-
-					windowState.forceLayout = true;
+				for (float scale : { 0.85f, 1.0f, 1.15f, 1.3f, 1.5f, 1.75f }) {
+					char label[16];
+					sprintf_s(label, "%.0f%%", scale * 100.0f);
+					if (ImGui::MenuItem(label, nullptr, std::fabs(session->uiScale - scale) < 0.01f)) session->uiScale = scale;
 				}
 				ImGui::EndMenu();
+			}
+			if (ImGui::MenuItem("Reset Layout"))
+			{
+				const WindowState defaults;
+				for (auto& [name, open] : windowState.Panels()) *open = false;
+				windowState.isHierarchyOpen = windowState.isInspectorOpen = windowState.isAssetBrowserOpen = windowState.isNodeEditorOpen = windowState.isConsoleOpen = true;
+				windowState.viewportOnly = false;
+				windowState.forceLayout = true;
 			}
 			ImGui::EndMenu();
 		}
 
 		if (ImGui::BeginMenu("Templates"))
 		{
+			ImGui::TextDisabled("Node graphs to start from");
+			ImGui::Separator();
+			// Into the active graph when it is empty, otherwise into a tab of its own
+			NodeGraph* target = nullptr;
+			auto freshGraph = [&](const char* name) {
+				if (!scene.GetNodeGraph().GetNodes().empty()) {
+					scene.AddGraphTab(name);
+					scene.SetActiveTabIndex((int)scene.GetGraphTabs().size() - 1);
+				}
+				target = &scene.GetNodeGraph();
+				windowState.isNodeEditorOpen = true;
+				windowState.focusNodeEditor = true;
+				EditorLog::Toast(EditorLog::Level::Info, "Press Execute Pipeline in the Node Editor to build it.");
+			};
 			// Nodes by type id, links by pin key
 			auto add = [&](const char* type, float x, float y) -> GraphNode* {
-				GraphNode* n = NodeRegistry::Create(type, nodeGraph);
+				GraphNode* n = NodeRegistry::Create(type, *target);
 				n->editorPos = glm::vec2(x, y);
-				nodeGraph.AddNode(n);
+				target->AddNode(n);
 				return n;
 			};
 			auto link = [&](GraphNode* a, const char* out, GraphNode* b, const char* in) {
 				Pin* o = a ? a->Output(out) : nullptr;
 				Pin* i = b ? b->Input(in) : nullptr;
-				if (o && i) nodeGraph.AddLink(o->id, i->id);
+				if (o && i) target->AddLink(o->id, i->id);
 			};
 			// The first scene object whose name matches one of these (exact, or followed by a space)
 			auto findObject = [&](std::initializer_list<const char*> names) -> std::string {
@@ -687,7 +566,7 @@ void EditorUI::RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Came
 				if (!name.empty()) sceneObject->SetParamObjects("selectedName", { name });
 			};
 			auto mountains = [&](const char* erosionType, bool naturalRivers = false) {
-				nodeGraph.Clear();
+				freshGraph("Mountains");
 				GraphNode* input = add("scene_object", 0, 150);
 				GraphNode* noise = add("perlin_noise", 260, 150);
 				GraphNode* erosion = add(erosionType, 560, 150);
@@ -712,13 +591,13 @@ void EditorUI::RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Came
 				link(noise, "mesh", erosion, "mesh");
 				link(erosion, "mesh", river, "mesh");
 				link(river, "mesh", output, "mesh");
-				std::string plane = findObject({ "Plane" });
+				std::string plane = findObject({ "Plane", "Ground", "Terrain" });
 				pick(input, plane);
 				if (GameObject* obj = scene.FindObject(plane)) obj->GetTransform().SetScale(glm::vec3(1000.0f, 1.0f, 1000.0f));
 			};
 			// Scatter on a ground object, filters, Spawn Instances of the objects
 			auto scattering = [&](bool filtered) {
-				nodeGraph.Clear();
+				freshGraph("Scattering");
 				GraphNode* ground = add("scene_object", 0, 0);
 				GraphNode* objects = add("scene_object", 0, 260);
 				GraphNode* scatter = add("scatter", 280, 0);
@@ -733,26 +612,26 @@ void EditorUI::RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Came
 					link(scatter, "points", spawn, "points");
 				}
 				ground->SetParamValue("forceOriginalPrimitive", 0); // The terrain as generated, not a flat plane
-				pick(ground, findObject({ "Plane" }));
+				pick(ground, findObject({ "Plane", "Ground", "Terrain" }));
 				pick(objects, findObject({ "grass", "Sphere", "Cube" }));
 			};
 
 			if (ImGui::MenuItem("Procedural Terrain"))
 			{
-				nodeGraph.Clear();
+				freshGraph("Terrain");
 				GraphNode* input = add("scene_object", 0, 100);
 				GraphNode* noise = add("perlin_noise", 260, 100);
 				GraphNode* output = add("mesh_output", 560, 100);
 				link(input, "mesh", noise, "mesh");
 				link(noise, "mesh", output, "mesh");
-				pick(input, findObject({ "Plane" }));
+				pick(input, findObject({ "Plane", "Ground", "Terrain" }));
 			}
 			if (ImGui::MenuItem("Distributed Nature")) scattering(false);
 			if (ImGui::MenuItem("Filtered Scattering")) scattering(true);
 			if (ImGui::MenuItem("Seeded Forest"))
 			{
 				// One Seed node re-rolls the whole forest; Scene Objects holds the tree variants
-				nodeGraph.Clear();
+				freshGraph("Forest");
 				GraphNode* seed = add("seed", 0, -160);
 				GraphNode* ground = add("scene_object", 0, 40);
 				GraphNode* trees = add("scene_objects", 0, 260);
@@ -771,14 +650,14 @@ void EditorUI::RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Came
 				link(slope, "passed", spawn, "points");
 				link(trees, "objects", spawn, "objects");
 				ground->SetParamValue("forceOriginalPrimitive", 0);
-				pick(ground, findObject({ "Plane" }));
+				pick(ground, findObject({ "Plane", "Ground", "Terrain" }));
 			}
 			if (ImGui::MenuItem("Cinematic Mountains (1000m)")) mountains("hydraulic_erosion");
 			if (ImGui::MenuItem("Cinematic Mountains V2 (1000m)")) mountains("beautiful_erosion");
 			if (ImGui::MenuItem("Alpine Valleys, Rivers and Lakes (1000m)")) mountains("landscape_erosion", true);
 			if (ImGui::MenuItem("Procedural City"))
 			{
-				nodeGraph.Clear();
+				freshGraph("City");
 				GraphNode* input = add("scene_object", 0, 150);
 				GraphNode* city = add("city_grid", 280, 150);
 				GraphNode* output = add("mesh_output", 600, 60);
@@ -786,19 +665,36 @@ void EditorUI::RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Came
 				link(input, "mesh", city, "surface");
 				link(city, "roads", output, "mesh");
 				link(city, "plots", buildings, "plots");
-				pick(input, findObject({ "City_Ground" }));
+				pick(input, findObject({ "City_Ground", "Plane", "Ground" }));
 				if (camera) camera->SetPositionAndLookAt(glm::vec3(0.0f, 0.0f, 0.0f), 85.0f);
 			}
 			if (ImGui::MenuItem("Procedural Interior"))
 			{
 				// One Furniture list: objects are sorted into categories by name (or picked per category)
-				nodeGraph.Clear();
+				freshGraph("Interior");
 				GraphNode* furniture = add("scene_objects", 0, 150);
 				GraphNode* interiors = add("interior_gen", 360, 100);
 				link(furniture, "objects", interiors, "furniture");
 				if (camera) camera->SetPositionAndLookAt(glm::vec3(0.0f, 5.0f, 0.0f), 30.0f);
 			}
 			ImGui::EndMenu();
+		}
+		if (ImGui::BeginMenu("Help"))
+		{
+			if (session) {
+				ImGui::MenuItem("Welcome", nullptr, &session->welcomeOpen);
+				ImGui::MenuItem("Keyboard Shortcuts", "F1", &session->shortcutsOpen);
+			}
+			if (ImGui::MenuItem("User Guide")) OpenDocument("UserGuide.md");
+			if (ImGui::MenuItem("Scripting Reference")) OpenDocument("Scripting.md");
+			ImGui::EndMenu();
+		}
+		// The scene's name, with a dot while it has unsaved changes
+		if (session) {
+			ImGui::TextDisabled("  |  ");
+			const bool dirty = scene.GetUndoManager().IsDirty();
+			ImGui::TextUnformatted((session->SceneName() + (dirty ? " *" : "")).c_str());
+			if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s%s", session->ScenePath().empty() ? "Not saved yet" : session->ScenePath().c_str(), dirty ? "\nHas unsaved changes (Ctrl+S)" : "");
 		}
 		// ========== Play/Stop Toolbar (centered) ==========
 		{
@@ -812,7 +708,7 @@ void EditorUI::RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Came
 				ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.6f, 0.2f, 1.0f));
 				ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.3f, 0.75f, 0.3f, 1.0f));
 				ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.15f, 0.5f, 0.15f, 1.0f));
-				if (ImGui::Button("Play", ImVec2(buttonWidth, 0)))
+				if (ImGui::Button((std::string(Icons::Play) + "  Play").c_str(), ImVec2(buttonWidth, 0)))
 				{
 					pendingPlayAction = PlayAction::Play;
 				}
@@ -823,7 +719,7 @@ void EditorUI::RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Came
 				ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.7f, 0.15f, 0.15f, 1.0f));
 				ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.85f, 0.2f, 0.2f, 1.0f));
 				ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.5f, 0.1f, 0.1f, 1.0f));
-				if (ImGui::Button("Stop", ImVec2(buttonWidth, 0)))
+				if (ImGui::Button((std::string(Icons::Stop) + "  Stop").c_str(), ImVec2(buttonWidth, 0)))
 				{
 					pendingPlayAction = PlayAction::Stop;
 				}
@@ -854,8 +750,8 @@ namespace {
 		{
 			auto Toggle = [](const char* label, bool on, const char* tip) {
 				if (on) {
-					ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(120, 60, 180, 255));
-					ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(140, 80, 200, 255));
+					ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(109, 63, 209, 255));
+					ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(139, 92, 246, 255));
 				}
 				bool clicked = ImGui::Button(label);
 				if (on) ImGui::PopStyleColor(2);
@@ -903,29 +799,15 @@ namespace {
 
 void EditorUI::RenderViewport(SceneManager& scene, const glm::mat4& projection, const glm::mat4& view, const glm::vec3& cameraPos, GLuint textureID, Camera* camera, const InputHandler* inputHandler, GLuint gameTextureID, bool isPlaying)
 {
-	ImVec2 displaySize = ImGui::GetIO().DisplaySize;
-	float winWidth = displaySize.x;
-	float winHeight = displaySize.y;
-	float menuHeight = ImGui::GetFrameHeight();
-	ImVec2 pos(windowState.leftWidth, menuHeight);
-	ImVec2 size(winWidth - windowState.leftWidth - windowState.rightWidth, (winHeight - menuHeight) * windowState.midHeightRatio);
-
-	if (windowState.maximizedWindowID == 1) { // Scene Maximized
-		pos = ImVec2(0, menuHeight);
-		size = ImVec2(winWidth, winHeight - menuHeight);
-	} else if (windowState.maximizedWindowID != -1) { // Something ELSE is maximized
-		return; // Completely skip rendering
-	}
-
-	ImGui::SetNextWindowPos(ImVec2(pos.x + ImGui::GetMainViewport()->Pos.x, pos.y + ImGui::GetMainViewport()->Pos.y), ImGuiCond_Always);
-	ImGui::SetNextWindowSize(size, ImGuiCond_Always);
-
-
-	ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoTitleBar;
-
+	// Always in the main window: its keys and mouse drive the camera
+	ImGuiWindowClass pinned;
+	pinned.DockNodeFlagsOverrideSet = ImGuiDockNodeFlags_NoUndocking | ImGuiDockNodeFlags_HiddenTabBar;
+	ImGui::SetNextWindowClass(&pinned);
+	const ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoCollapse;
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
-	bool sceneOpen = ImGui::Begin("##ViewportHost", nullptr, windowFlags);
+	bool sceneOpen = ImGui::Begin("Viewport", nullptr, windowFlags);
 	ImGui::PopStyleVar();
+	viewportHovered = false;
 
 	if (sceneOpen)
 	{
@@ -964,7 +846,9 @@ void EditorUI::RenderViewport(SceneManager& scene, const glm::mat4& projection, 
 
 		// Overlay interaction Capture (reset to tab content start, NOT window origin)
 		ImGui::SetCursorPos(tabContentStart);
-		ImGui::InvisibleButton("ViewportInteraction", viewportPanelSize, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+		ImGui::InvisibleButton("ViewportInteraction", viewportPanelSize, ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
+		viewportHovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+		if (viewportHovered && (ImGui::IsMouseClicked(1) || ImGui::IsMouseClicked(2))) ImGui::SetWindowFocus();
 
 		// Drag and Drop support for viewport
 		if (ImGui::BeginDragDropTarget()) {
@@ -982,26 +866,25 @@ void EditorUI::RenderViewport(SceneManager& scene, const glm::mat4& projection, 
 				for (auto& c : ext) c = tolower(c);
 
 				if (isAsset && (ext == ".obj" || ext == ".fbx" || ext == ".dae" || ext == ".gltf" || ext == ".glb")) {
-					// Calculate world position from mouse ray
-					ImVec2 mousePos = ImGui::GetMousePos();
-					ImVec2 winPos = ImGui::GetWindowPos();
-					ImVec2 winSize = ImGui::GetWindowSize();
-					glm::vec3 rayDir = scene.GetMouseRay(mousePos.x - winPos.x, mousePos.y - winPos.y, projection, view, winSize.x, winSize.y);
-					// Spawn roughly 10 units in front of the camera along the mouse ray
-					glm::vec3 spawnPos = cameraPos + rayDir * 10.0f;
+					// On what is under the mouse, or ten metres along the ray
+					const ImVec2 mousePos = ImGui::GetMousePos();
+					const glm::vec2 at(mousePos.x - screenPos.x, mousePos.y - screenPos.y);
+					glm::vec3 spawnPos;
+					if (!surfaceAt || !surfaceAt(at, spawnPos))
+						spawnPos = cameraPos + scene.GetMouseRay(at.x, at.y, projection, view, viewportPanelSize.x, viewportPanelSize.y) * 10.0f;
 					scene.InstantiateModel(path, spawnPos);
 				}
 				else if (isMaterial || ext == ".mat") {
 					// Material drop: apply to object under mouse
-					ImVec2 mousePos = ImGui::GetMousePos();
-					ImVec2 winPos = ImGui::GetWindowPos();
-					ImVec2 winSize = ImGui::GetWindowSize();
-					int pickedID = scene.PickObject(mousePos.x - winPos.x, mousePos.y - winPos.y, projection, view, cameraPos, winSize.x, winSize.y);
-					if (pickedID >= 0 && pickedID < (int)scene.GetObjects().size()) {
+					const ImVec2 mousePos = ImGui::GetMousePos();
+					int pickedID = scene.PickObject(mousePos.x - screenPos.x, mousePos.y - screenPos.y, projection, view, cameraPos, viewportPanelSize.x, viewportPanelSize.y);
+					if (--pickedID >= 0 && pickedID < (int)scene.GetObjects().size()) {	// Picked ids count from 1
 						Material* loadedMat = Material::LoadFromFile(pathStr);
 						if (loadedMat) {
-							scene.GetObjects()[pickedID]->SetMaterial(loadedMat);
 							scene.SetSelectedIndex(pickedID);
+							SnapshotBeforeChange(scene);
+							scene.GetObjects()[pickedID]->SetMaterial(loadedMat);
+							CommitChange(scene, "Apply Material");
 						}
 					}
 				}
@@ -1009,19 +892,9 @@ void EditorUI::RenderViewport(SceneManager& scene, const glm::mat4& projection, 
 			ImGui::EndDragDropTarget();
 		}
 
-		// Global Shortcut: Delete key handling for the Viewport
 		if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
 		{
-			if (ImGui::IsKeyPressed(ImGuiKey_Delete))
-			{
-				if (!scene.GetSelectedObjectIndices().empty()) {
-					scene.DeleteSelectedObjects();
-				}
-				else if (!scene.GetSelectedLightIndices().empty()) {
-					scene.DeleteSelectedLights();
-				}
-			}
-			
+			sceneKeys = true;
 			// Gizmo tools: W move, E rotate, R scale, X global / local, Z center / pivot (not while
 			// flying the camera with the right mouse button: WASD moves it then)
 			ImGuiIO& io = ImGui::GetIO();
@@ -1038,17 +911,6 @@ void EditorUI::RenderViewport(SceneManager& scene, const glm::mat4& projection, 
 					gizmo.pivot = gizmo.pivot == TransformGizmo::Pivot::Center ? TransformGizmo::Pivot::Origin : TransformGizmo::Pivot::Center;
 			}
 
-			// Copy/Paste
-			if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C))
-			{
-				scene.CopySelected();
-			}
-			if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V))
-			{
-				scene.Paste();
-			}
-
-			// Undo/Redo: the global shortcuts in Render() (repeating them here undid two steps at once)
 		}
 
 		// Box Selection Overlay
@@ -1064,9 +926,9 @@ void EditorUI::RenderViewport(SceneManager& scene, const glm::mat4& projection, 
 			ImVec2 p2(screenPos.x + end.x, screenPos.y + end.y);
 
 			// Semi-transparent purple fill (matches engine theme)
-			drawList->AddRectFilled(p1, p2, IM_COL32(120, 60, 180, 40));
+			drawList->AddRectFilled(p1, p2, IM_COL32(139, 92, 246, 40));
 			// Solid purple border
-			drawList->AddRect(p1, p2, IM_COL32(120, 60, 180, 200), 0.0f, 0, 1.5f);
+			drawList->AddRect(p1, p2, IM_COL32(139, 92, 246, 220), 0.0f, 0, 1.5f);
 		}
 
 		// Transform gizmo (drawn in screen space over the scene) and its toolbar
@@ -1132,7 +994,7 @@ void EditorUI::RenderViewport(SceneManager& scene, const glm::mat4& projection, 
 					// Not playing — show placeholder
 					ImVec2 center(gamePanelSize.x * 0.5f, gamePanelSize.y * 0.5f);
 					ImGui::SetCursorPos(ImVec2(center.x - 150.0f, center.y - 10.0f));
-					ImGui::TextColored(ImVec4(0.6f, 0.8f, 0.6f, 1.0f), "Press Play to start physics simulation.");
+					ImGui::TextDisabled("%s Press Play (F5) to walk the scene as its player", Icons::Play);
 				}
 				else if (gameTextureID != 0)
 				{
@@ -1148,302 +1010,265 @@ void EditorUI::RenderViewport(SceneManager& scene, const glm::mat4& projection, 
 	ImGui::End();
 }
 
-void EditorUI::RenderHierarchy(SceneManager& scene, int winHeight, Camera* camera)
+void EditorUI::CreateMenu(SceneManager& scene, Camera* camera)
 {
-	ImVec2 displaySize = ImGui::GetIO().DisplaySize;
-	float winHeightParam = displaySize.y;
-	float menuHeight = ImGui::GetFrameHeight();
+	const glm::vec3 at = SpawnPoint(camera);
+	if (ImGui::MenuItem("Empty")) scene.CreateGameObject("Empty Object", at);
+	if (ImGui::BeginMenu("3D Object"))
+	{
+		for (const char* type : { "Cube", "Sphere", "Plane", "Planet" })
+			if (ImGui::MenuItem(type)) scene.CreateGameObject(type, at);
+		ImGui::EndMenu();
+	}
+	if (ImGui::BeginMenu("Light"))
+	{
+		if (ImGui::MenuItem("Point Light")) CreateLight(scene, LightType::Point, at);
+		if (ImGui::MenuItem("Spot Light")) CreateLight(scene, LightType::Spot, at);
+		ImGui::EndMenu();
+	}
+	if (ImGui::MenuItem("Player", nullptr, false, scene.FindPlayer() == nullptr)) scene.CreateGameObject("Player", at);
+	if (scene.FindPlayer() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The scene already has one");
+}
 
-	// Hierarchy on top-left
-	ImVec2 pos(0, menuHeight);
-	ImVec2 size(windowState.leftWidth, (winHeight - menuHeight) * windowState.leftHeightRatio);
+void EditorUI::OpenDocument(const char* name)
+{
+	// The documents are at the root of the repository
+	std::error_code error;
+	for (std::filesystem::path folder = std::filesystem::current_path(error); !folder.empty(); folder = folder.parent_path()) {
+		const std::filesystem::path file = folder / "docs" / name;
+		if (std::filesystem::exists(file, error)) { ShellExecuteW(nullptr, L"open", file.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return; }
+		if (folder == folder.parent_path()) break;
+	}
+	EditorLog::Toast(EditorLog::Level::Warning, std::string("docs/") + name + " was not found next to the engine.");
+}
 
-	if (windowState.maximizedWindowID == 0) { // Hierarchy Maximized
-		size = ImVec2(displaySize.x, winHeightParam - menuHeight);
-	} else if (windowState.maximizedWindowID != -1) { // Something ELSE maximized
-		return;
+namespace {
+	bool Contains(const std::string& text, const char* part)
+	{
+		return std::search(text.begin(), text.end(), part, part + strlen(part),
+			[](char a, char b) { return std::tolower((unsigned char)a) == std::tolower((unsigned char)b); }) != text.end();
 	}
 
-	ImGui::SetNextWindowPos(ImVec2(pos.x + ImGui::GetMainViewport()->Pos.x, pos.y + ImGui::GetMainViewport()->Pos.y), ImGuiCond_Always);
-	ImGui::SetNextWindowSize(size, ImGuiCond_Always);
-	if (!windowState.isHierarchyOpen) return;
-
-	ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus;
-
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 8.0f)); 
-	bool hierarchyOpen = ImGui::Begin("Scene Hierarchy", &windowState.isHierarchyOpen, windowFlags);
-	ImGui::PopStyleVar();
-
-	if (hierarchyOpen)
+	const char* ObjectIcon(GameObject* obj)
 	{
-		windowState.CheckMaximize(0);
+		if (obj->GetComponent<Player>()) return Icons::Player;
+		if (obj->GetComponent<LuaScriptComponent>()) return Icons::Script;
+		if (obj->GetComponent<AudioSource>()) return Icons::Sound;
+		return obj->GetMesh() || obj->GetModel() ? Icons::Cube : Icons::Folder;
+	}
+}
 
-
+void EditorUI::RenderHierarchy(SceneManager& scene, Camera* camera)
+{
+	if (!windowState.isHierarchyOpen) return;
+	if (ImGui::Begin("Hierarchy", &windowState.isHierarchyOpen, ImGuiWindowFlags_NoCollapse))
+	{
 		auto& objects = scene.GetObjects();
 		auto& lights = scene.GetLights();
+		if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) sceneKeys = true;
 
-		if (ImGui::CollapsingHeader("Objects", ImGuiTreeNodeFlags_DefaultOpen))
+		// Search and add
+		if (ImGui::Button("+")) ImGui::OpenPopup("##Create");
+		if (ImGui::IsItemHovered()) ImGui::SetTooltip("Add an object");
+		if (ImGui::BeginPopup("##Create")) { CreateMenu(scene, camera); ImGui::EndPopup(); }
+		ImGui::SameLine();
+		ImGui::SetNextItemWidth(-1);
+		ImGui::InputTextWithHint("##Search", (std::string(Icons::Search) + "  Search").c_str(), hierarchyFilter, sizeof(hierarchyFilter));
+
+		if (ImGui::BeginChild("Tree"))
 		{
-			// Drop target for reparenting to ROOT
-			ImGui::Selectable("##RootDropTarget", false, ImGuiSelectableFlags_Disabled, ImVec2(0, 5));
-			if (ImGui::BeginDragDropTarget()) {
-				if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("SCENE_OBJECT_INDEX")) {
-					int draggedIdx = *(const int*)payload->Data;
-					if (draggedIdx >= 0 && draggedIdx < (int)objects.size()) {
-						objects[draggedIdx]->SetParent(nullptr);
-					}
-				}
-				ImGui::EndDragDropTarget();
+			std::unordered_map<GameObject*, int> indices;
+			indices.reserve(objects.size());
+			for (int i = 0; i < (int)objects.size(); i++) indices[objects[i]] = i;
+
+			// Something selected elsewhere (a click in the scene): its branch opens and it scrolls into view
+			const int selected = scene.GetSelectedIndex();
+			GameObject* current = selected >= 0 && selected < (int)objects.size() ? objects[selected] : nullptr;
+			GameObject* reveal = current != lastRevealed ? current : nullptr;
+			lastRevealed = current;
+
+			ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 2.0f));
+			if (hierarchyFilter[0]) {
+				// Found: a flat list
+				int found = 0;
+				for (int i = 0; i < (int)objects.size(); i++)
+					if (Contains(objects[i]->GetName(), hierarchyFilter)) { HierarchyRow(scene, i, camera, indices, nullptr); found++; }
+				if (!found) ImGui::TextDisabled("No object has \"%s\" in its name", hierarchyFilter);
+			}
+			else {
+				for (int i = 0; i < (int)objects.size(); i++)
+					if (objects[i]->GetParent() == nullptr) HierarchyRow(scene, i, camera, indices, reveal);
 			}
 
-			static int lastSelectedObjIdx = -1;
-			int currentSelectedObjIdx = scene.GetSelectedIndex();
-			bool focusSelection = (currentSelectedObjIdx != lastSelectedObjIdx && currentSelectedObjIdx != -1);
-			lastSelectedObjIdx = currentSelectedObjIdx;
-
-			for (int i = 0; i < (int)objects.size(); i++)
-			{
-				// Only start recursive draw from roots
-				if (objects[i]->GetParent() == nullptr) {
-					RenderHierarchyRecursive(scene, objects[i], i, camera, focusSelection, currentSelectedObjIdx);
-				}
-			}
-		}
-
-		if (ImGui::CollapsingHeader("Lights", ImGuiTreeNodeFlags_DefaultOpen))
-		{
+			if (!lights.empty()) ImGui::SeparatorText("Lights");
 			for (int i = 0; i < (int)lights.size(); i++)
 			{
-				ImGui::PushID(1000 + i);
-				const char* icon = (lights[i]->GetLightType() == LightType::Directional) ? "[D] " : 
-								   (lights[i]->GetLightType() == LightType::Point) ? "[P] " : "[S] ";
-				std::string label = std::string(icon) + lights[i]->GetName();
-				bool isSelected = scene.IsLightSelected(i);
-				if (ImGui::Selectable(label.c_str(), isSelected))
-				{
-					bool multiSelect = ImGui::GetIO().KeyCtrl;
-					bool rangeSelect = ImGui::GetIO().KeyShift;
-					scene.SetSelectedLightIndex(i, multiSelect, rangeSelect);
-				}
+				if (hierarchyFilter[0] && !Contains(lights[i]->GetName(), hierarchyFilter)) continue;
+				ImGui::PushID(1000000 + i);
+				const bool sun = lights[i]->GetLightType() == LightType::Directional;
+				const std::string label = std::string(sun ? Icons::Sun : Icons::Bulb) + "  " + lights[i]->GetName();
+				if (ImGui::Selectable(label.c_str(), scene.IsLightSelected(i)))
+					scene.SetSelectedLightIndex(i, ImGui::GetIO().KeyCtrl, ImGui::GetIO().KeyShift);
 				ScriptReference::LightDragSource(lights[i]); // drag into the Script Editor
-
-				// Double-click to focus
-				if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0) && camera) {
-					glm::vec3* lp = lights[i]->GetPositionPtr();
-					if (lp) camera->SetPositionAndLookAt(*lp);
+				if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0)) FocusSelection(scene, camera);
+				if (ImGui::BeginPopupContextItem()) {
+					if (!scene.IsLightSelected(i)) scene.SetSelectedLightIndex(i);
+					if (ImGui::MenuItem("Look at", "F", false, !sun)) FocusSelection(scene, camera);
+					if (ImGui::MenuItem("Duplicate", "Ctrl+D", false, !sun)) scene.DuplicateSelected();
+					if (ImGui::MenuItem("Delete", "Del", false, !sun)) DeleteSelection(scene);
+					ImGui::EndPopup();
 				}
-
 				ImGui::PopID();
 			}
-		}
+			ImGui::PopStyleVar();
 
-		// Delete/Copy/Paste keys — only when this window is focused
-		if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
-		{
-			if (ImGui::IsKeyPressed(ImGuiKey_Delete))
-			{
-				auto& selObjects = scene.GetSelectedObjectIndices();
-				auto& selLights = scene.GetSelectedLightIndices();
-
-				if (!selObjects.empty()) {
-					scene.DeleteSelectedObjects();
+			// The empty part below: a click clears the selection, objects dropped here leave their parent
+			const ImVec2 rest = ImGui::GetContentRegionAvail();
+			ImGui::InvisibleButton("##Rest", ImVec2(std::max(rest.x, 1.0f), std::max(rest.y, 40.0f)));
+			if (ImGui::IsItemClicked()) scene.ClearSelection();
+			if (ImGui::BeginPopupContextItem("##RestMenu")) {
+				CreateMenu(scene, camera);
+				ImGui::Separator();
+				if (ImGui::MenuItem("Paste", "Ctrl+V")) scene.Paste();
+				ImGui::EndPopup();
+			}
+			if (ImGui::BeginDragDropTarget()) {
+				if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("SCENE_OBJECT_INDEX")) {
+					const int dragged = *(const int*)payload->Data;
+					if (dragged >= 0 && dragged < (int)objects.size())
+						scene.Reparent(scene.IsObjectSelected(dragged) ? scene.SelectedBranches() : std::vector<GameObject*>{ objects[dragged] }, nullptr);
 				}
-				else if (!selLights.empty()) {
-					scene.DeleteSelectedLights();
-				}
-			}
-
-			if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C))
-			{
-				scene.CopySelected();
-			}
-			if (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V))
-			{
-				scene.Paste();
+				HandleAssetDrop(scene, SpawnPoint(camera));
+				ImGui::EndDragDropTarget();
 			}
 		}
-
-		// Right-click context menu
-		if (ImGui::BeginPopupContextWindow("HierarchyContext", ImGuiPopupFlags_MouseButtonRight))
-		{
-			glm::vec3 spawnPos = camera ? camera->getCameraPosition() + camera->getCameraDirection() * 10.0f : glm::vec3(0.0f);
-			if (ImGui::MenuItem("Create Empty")) scene.CreateGameObject("Empty Object", spawnPos);
-			if (ImGui::BeginMenu("Create GameObject"))
-			{
-				if (ImGui::MenuItem("Plane")) scene.CreateGameObject("Plane", spawnPos);
-				if (ImGui::MenuItem("Cube")) scene.CreateGameObject("Cube", spawnPos);
-				if (ImGui::MenuItem("Sphere")) scene.CreateGameObject("Sphere", spawnPos);
-				if (ImGui::MenuItem("Planet")) scene.CreateGameObject("Planet", spawnPos);
-				ImGui::EndMenu();
-			}
-			if (ImGui::BeginMenu("Create Light"))
-			{
-				if (ImGui::MenuItem("Point Light")) scene.CreateLight(LightType::Point, spawnPos);
-				if (ImGui::MenuItem("Spot Light")) scene.CreateLight(LightType::Spot, spawnPos);
-				ImGui::EndMenu();
-			}
-			ImGui::Separator();
-			{
-				bool playerExists = (scene.FindPlayer() != nullptr);
-				if (playerExists) ImGui::BeginDisabled();
-				if (ImGui::MenuItem("Create Player")) scene.CreateGameObject("Player", spawnPos);
-				if (playerExists) ImGui::EndDisabled();
-			}
-			ImGui::EndPopup();
-		}
-
-		// Drag-drop target (DRY: uses shared handler)
-		if (ImGui::BeginDragDropTarget()) {
-			glm::vec3 spawnPos = camera ? camera->getCameraPosition() + camera->getCameraDirection() * 10.0f : glm::vec3(0.0f);
-			HandleAssetDrop(scene, spawnPos);
-			ImGui::EndDragDropTarget();
-		}
+		ImGui::EndChild();
+		// Asked for from a row's menu: once nothing walks the list any more
+		if (pendingDuplicate) scene.DuplicateSelected();
+		if (pendingDelete) DeleteSelection(scene);
+		pendingDuplicate = pendingDelete = false;
 	}
 	ImGui::End();
 }
 
-void EditorUI::RenderHierarchyRecursive(SceneManager& scene, GameObject* obj, int index, Camera* camera, bool focusSelection, int targetIndex)
+void EditorUI::HierarchyRow(SceneManager& scene, int index, Camera* camera, const std::unordered_map<GameObject*, int>& indices, GameObject* reveal)
 {
-	if (!obj) return;
+	auto& objects = scene.GetObjects();
+	GameObject* obj = objects[index];
+	const bool flat = hierarchyFilter[0] != 0;
+	ImGui::PushID((const void*)obj);
 
-	ImGui::PushID(index);
-
-	ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_OpenOnDoubleClick | ImGuiTreeNodeFlags_SpanAvailWidth;
+	ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_AllowOverlap | ImGuiTreeNodeFlags_FramePadding;
 	if (scene.IsObjectSelected(index)) flags |= ImGuiTreeNodeFlags_Selected;
-	if (obj->GetChildren().empty()) flags |= ImGuiTreeNodeFlags_Leaf;
+	if (flat || obj->GetChildren().empty()) flags |= ImGuiTreeNodeFlags_Leaf;
+	if (reveal)
+		for (GameObject* p = reveal->GetParent(); p; p = p->GetParent())
+			if (p == obj) { ImGui::SetNextItemOpen(true, ImGuiCond_Always); break; }
 
-	if (focusSelection && targetIndex != -1) {
-		auto& allObjs = scene.GetObjects();
-		if (targetIndex >= 0 && targetIndex < (int)allObjs.size()) {
-			GameObject* targetObj = allObjs[targetIndex];
-			bool isAncestor = false;
-			GameObject* p = targetObj->GetParent();
-			while (p) {
-				if (p == obj) { isAncestor = true; break; }
-				p = p->GetParent();
-			}
-			if (isAncestor) {
-				ImGui::SetNextItemOpen(true, ImGuiCond_Always);
-			}
-		}
+	const bool visible = obj->GetVisible();
+	const bool typing = renaming == index;
+	const std::string label = std::string(ObjectIcon(obj)) + "  " + (typing ? std::string() : obj->GetName());
+	if (!visible) ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+	const bool open = ImGui::TreeNodeEx("##Row", flags, "%s", label.c_str());
+	if (!visible) ImGui::PopStyleColor();
+	const bool hovered = ImGui::IsItemHovered();
+	if (reveal == obj) ImGui::SetScrollHereY(0.5f);
+
+	// Chosen on release, so a drag of several objects does not lose the others
+	if (hovered && ImGui::IsMouseReleased(0) && !ImGui::IsMouseDragPastThreshold(0) && !ImGui::IsItemToggledOpen()) {
+		scene.SetSelectedIndex(index, ImGui::GetIO().KeyCtrl, ImGui::GetIO().KeyShift);
+		lastRevealed = obj;
+	}
+	if (hovered && ImGui::IsMouseDoubleClicked(0)) FocusSelection(scene, camera);
+
+	if (ImGui::BeginPopupContextItem("##RowMenu")) {
+		if (!scene.IsObjectSelected(index)) { scene.SetSelectedIndex(index); lastRevealed = obj; }
+		if (ImGui::MenuItem("Look at", "F")) FocusSelection(scene, camera);
+		if (ImGui::MenuItem("Rename", "F2")) { renaming = index; renameFocus = true; }
+		if (ImGui::MenuItem(visible ? "Hide" : "Show", "H")) ToggleVisible(scene, scene.GetSelectedObjectIndices());
+		ImGui::Separator();
+		if (ImGui::MenuItem("Cut", "Ctrl+X")) { scene.CopySelected(); ImGui::EndPopup(); if (open) ImGui::TreePop(); ImGui::PopID(); pendingDelete = true; return; }
+		if (ImGui::MenuItem("Copy", "Ctrl+C")) scene.CopySelected();
+		if (ImGui::MenuItem("Duplicate", "Ctrl+D")) pendingDuplicate = true;
+		if (ImGui::MenuItem("Delete", "Del")) pendingDelete = true;
+		ImGui::Separator();
+		if (ImGui::MenuItem("Take out of its parent", nullptr, false, obj->GetParent() != nullptr)) scene.Reparent(scene.SelectedBranches(), nullptr);
+		ImGui::EndPopup();
 	}
 
-	if (!obj->GetVisible()) ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1.0f));
-	bool isNodeOpen = ImGui::TreeNodeEx(obj->GetName().c_str(), flags);
-	if (!obj->GetVisible()) ImGui::PopStyleColor();
-
-	if (focusSelection && index == targetIndex) {
-		ImGui::SetScrollHereY(0.5f);
-	}
-
-	// Selection logic
-	if (ImGui::IsItemClicked() && !ImGui::IsItemToggledOpen()) {
-		bool multiSelect = ImGui::GetIO().KeyCtrl;
-		bool rangeSelect = ImGui::GetIO().KeyShift;
-		scene.SetSelectedIndex(index, multiSelect, rangeSelect);
-	}
-
-	// Double-click to focus
-	if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(0) && camera) {
-		glm::vec3 bMin, bMax;
-		obj->GetWorldBounds(bMin, bMax);
-		
-		glm::vec3 center;
-		float size = 0.0f;
-		
-		// Handle invalid/empty bounds gracefully (default bounds are often 1e10f and -1e10f)
-		if (bMin.x > bMax.x || bMin.y > bMax.y || bMin.z > bMax.z || 
-			std::isnan(bMin.x) || std::isnan(bMax.x) || 
-			std::isinf(bMin.x) || std::isinf(bMax.x)) {
-			center = obj->GetTransform().GetPosition();
-			size = 10.0f;
-		} else {
-			center = (bMin + bMax) * 0.5f;
-			size = glm::length(bMax - bMin);
-		}
-		
-		// Fallback for extreme or NaN center values
-		if (std::isnan(center.x) || std::isinf(center.x) || 
-			std::isnan(center.y) || std::isinf(center.y) || 
-			std::isnan(center.z) || std::isinf(center.z)) {
-			center = obj->GetTransform().GetPosition();
-		}
-		if (std::isnan(center.x) || std::isinf(center.x)) {
-			center = glm::vec3(0.0f);
-		}
-
-		// Unity-style focus: Ensure camera is far enough to see the whole object, without an arbitrary small cap
-		float focusDistance = glm::max(size * 0.65f, 5.0f);
-		
-		// Cap focus distance to a sensible maximum (e.g. 2000.0f, which is 10% of the 20km render distance)
-		if (focusDistance > 2000.0f || std::isnan(focusDistance) || std::isinf(focusDistance)) {
-			focusDistance = 2000.0f;
-		}
-		
-		camera->SetPositionAndLookAt(center, focusDistance);
-	}
-
-	// --- Drag Source ---
 	if (ImGui::BeginDragDropSource())
 	{
 		ImGui::SetDragDropPayload("SCENE_OBJECT_INDEX", &index, sizeof(int));
-		ImGui::Text("Dragging %s", obj->GetName().c_str());
+		const size_t count = scene.IsObjectSelected(index) ? scene.GetSelectedObjectIndices().size() : 1;
+		if (count > 1) ImGui::Text("%d objects", (int)count);
+		else ImGui::TextUnformatted(obj->GetName().c_str());
 		ImGui::EndDragDropSource();
 	}
-
-	// --- Drag Target (Reparenting) ---
 	if (ImGui::BeginDragDropTarget())
 	{
 		if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("SCENE_OBJECT_INDEX")) {
-			int draggedIdx = *(const int*)payload->Data;
-			auto& objects = scene.GetObjects();
-			if (draggedIdx >= 0 && draggedIdx < (int)objects.size()) {
-				GameObject* draggedObj = objects[draggedIdx];
-
-				// Prevent cycle: check if 'obj' is a descendant of 'draggedObj'
-				bool isDescendant = false;
-				GameObject* p = obj;
-				while (p) {
-					if (p == draggedObj) { isDescendant = true; break; }
-					p = p->GetParent();
-				}
-
-				if (!isDescendant && draggedObj != obj) {
-					draggedObj->SetParent(obj);
-				}
+			const int dragged = *(const int*)payload->Data;
+			if (dragged >= 0 && dragged < (int)objects.size())
+				scene.Reparent(scene.IsObjectSelected(dragged) ? scene.SelectedBranches() : std::vector<GameObject*>{ objects[dragged] }, obj);
+		}
+		if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("MATERIAL_PATH")) {
+			if (Material* mat = Material::LoadFromFile((const char*)payload->Data)) {
+				const std::string before = SceneSerializer::SnapshotObject(obj);
+				obj->SetMaterial(mat);
+				scene.GetUndoManager().PushAction(std::make_unique<InspectorObjectAction>(&scene, obj, before, SceneSerializer::SnapshotObject(obj), "Apply Material"));
 			}
 		}
-
-		// Accept material drops
-		if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("MATERIAL_PATH")) {
-			const char* matPath = (const char*)payload->Data;
-			Material* mat = Material::LoadFromFile(matPath);
-			if (mat) obj->SetMaterial(mat);
-		}
-
 		ImGui::EndDragDropTarget();
 	}
 
-	if (isNodeOpen) {
-		for (auto* child : obj->GetChildren()) {
-			// Find child index in the global objects list for selection
-			int childIndex = -1;
-			auto& allObjs = scene.GetObjects();
-			for (int j = 0; j < (int)allObjs.size(); j++) {
-				if (allObjs[j] == child) { childIndex = j; break; }
+	// The name being typed, over the row
+	if (typing) {
+		if (renameFocus) strncpy_s(renameText, obj->GetName().c_str(), _TRUNCATE);
+		ImGui::SameLine();
+		ImGui::SetNextItemWidth(-ImGui::GetFrameHeight() * 1.5f);
+		if (renameFocus) ImGui::SetKeyboardFocusHere();
+		const bool enter = ImGui::InputText("##Rename", renameText, sizeof(renameText), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+		if (!renameFocus && (enter || ImGui::IsItemDeactivated())) {
+			const std::string oldName = obj->GetName();
+			if (!ImGui::IsKeyPressed(ImGuiKey_Escape, false) && renameText[0] && oldName != renameText) {
+				const std::string before = SceneSerializer::SnapshotObject(obj);
+				const std::string newName = scene.UniqueName(renameText);
+				obj->SetName(newName);
+				scene.NotifyAllGraphsObjectRenamed(oldName, newName);
+				scene.GetUndoManager().PushAction(std::make_unique<InspectorObjectAction>(&scene, obj, before, SceneSerializer::SnapshotObject(obj), "Rename"));
 			}
+			renaming = -1;
+		}
+		renameFocus = false;
+	}
 
-			if (childIndex != -1) {
-				RenderHierarchyRecursive(scene, child, childIndex, camera, focusSelection, targetIndex);
+	// The eye at the right: always on what is hidden, otherwise under the mouse
+	const ImVec2 rowMin = ImGui::GetItemRectMin();
+	const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - ImGui::GetFrameHeight();
+	if (!typing && (!visible || (ImGui::IsWindowHovered() && ImGui::GetMousePos().y >= rowMin.y && ImGui::GetMousePos().y < rowMin.y + ImGui::GetFrameHeight()))) {
+		ImGui::SameLine();
+		ImGui::SetCursorScreenPos(ImVec2(right, rowMin.y));
+		ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
+		ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(visible ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+		if (ImGui::Button(visible ? Icons::Eye : Icons::Hidden, ImVec2(ImGui::GetFrameHeight(), ImGui::GetFrameHeight()))) ToggleVisible(scene, { index });
+		ImGui::PopStyleColor(2);
+		if (ImGui::IsItemHovered()) ImGui::SetTooltip(visible ? "Hide" : "Show");
+	}
+
+	if (open) {
+		if (!flat) {
+			const std::vector<GameObject*> children = obj->GetChildren();
+			for (GameObject* child : children) {
+				auto it = indices.find(child);
+				if (it != indices.end()) HierarchyRow(scene, it->second, camera, indices, reveal);
 			}
 		}
 		ImGui::TreePop();
 	}
-
 	ImGui::PopID();
 }
 
-void EditorUI::RenderInspector(SceneManager& scene, int winWidth, int winHeight)
+void EditorUI::RenderInspector(SceneManager& scene)
 {
 	auto& objects = scene.GetObjects();
 	auto& lights = scene.GetLights();
@@ -1460,44 +1285,22 @@ void EditorUI::RenderInspector(SceneManager& scene, int winWidth, int winHeight)
 	}
 	bool showInstanceInspector = (!showObjectInspector && !showLightInspector && totalInstancesSelected > 0);
 
-	ImVec2 displaySize = ImGui::GetIO().DisplaySize;
-	float winH = displaySize.y;
-	float menuHeight = ImGui::GetFrameHeight();
-
-	// Inspector on bottom-left
-	ImVec2 pos(0, menuHeight + (winHeight - menuHeight) * windowState.leftHeightRatio);
-	ImVec2 size(windowState.leftWidth, (winHeight - menuHeight) * (1.0f - windowState.leftHeightRatio));
-
-	if (windowState.maximizedWindowID == 2) { // Inspector Maximized
-		pos = ImVec2(0, menuHeight);
-		size = ImVec2(displaySize.x, winH - menuHeight);
-	} else if (windowState.maximizedWindowID != -1) { // Something ELSE maximized
-		return;
-	}
-
-	ImGui::SetNextWindowPos(ImVec2(pos.x + ImGui::GetMainViewport()->Pos.x, pos.y + ImGui::GetMainViewport()->Pos.y), ImGuiCond_Always);
-	ImGui::SetNextWindowSize(size, ImGuiCond_Always);
 	if (!windowState.isInspectorOpen) return;
-
-	ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus;
 
 	if (!showObjectInspector && !showLightInspector && !showInstanceInspector) {
 		// Even if empty, show a blank Inspector window for docking consistency
-		if (ImGui::Begin("Inspector", &windowState.isInspectorOpen, windowFlags)) {
-			windowState.CheckMaximize(2);
-			ImGui::TextDisabled("Select an object to inspect");
+		if (ImGui::Begin("Inspector", &windowState.isInspectorOpen)) {
+			ImGui::TextDisabled("Select an object or a light to see and change it here.");
 		}
 		ImGui::End();
 		return;
 	}
 
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 8.0f));
-	bool inspectorOpen = ImGui::Begin("Inspector", &windowState.isInspectorOpen, windowFlags);
-	ImGui::PopStyleVar();
+	bool inspectorOpen = ImGui::Begin("Inspector", &windowState.isInspectorOpen);
 
+	if (inspectorOpen && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) sceneKeys = true;
 	if (inspectorOpen)
 	{
-		windowState.CheckMaximize(2);
 
 		// === Generic Undo Snapshot: Capture state when user starts editing continuous widgets ===
 		{
@@ -1537,12 +1340,7 @@ void EditorUI::RenderInspector(SceneManager& scene, int winWidth, int winHeight)
 			
 			bool isVis = selected->GetVisible();
 			if (ImGui::Checkbox("##Visibility", &isVis)) {
-				auto& selectedIndices = scene.GetSelectedObjectIndices();
-				for (int idx : selectedIndices) {
-					if (idx >= 0 && idx < (int)objects.size()) {
-						objects[idx]->SetVisible(isVis);
-					}
-				}
+				ToggleVisible(scene, scene.GetSelectedObjectIndices());
 			}
 			ImGui::SameLine();
 
@@ -1617,7 +1415,7 @@ void EditorUI::RenderInspector(SceneManager& scene, int winWidth, int winHeight)
 
 					// --- Diffuse slot ---
 					ImGui::Text("Diffuse");
-					ImGui::SameLine(70.0f);
+					ImGui::SameLine(ImGui::GetFontSize() * 5.0f);
 					Texture* layerTex = layer.texture;
 					if (layerTex && layerTex->GetTextureID() != 0) {
 						ImGui::Image((ImTextureID)(intptr_t)layerTex->GetTextureID(), ImVec2(slotSize, slotSize), ImVec2(0, 1), ImVec2(1, 0));
@@ -1646,7 +1444,7 @@ void EditorUI::RenderInspector(SceneManager& scene, int winWidth, int winHeight)
 
 					// --- Normal map slot ---
 					ImGui::Text("Normal");
-					ImGui::SameLine(70.0f);
+					ImGui::SameLine(ImGui::GetFontSize() * 5.0f);
 					Texture* layerNorm = layer.normalMap;
 					if (layerNorm && layerNorm->GetTextureID() != 0) {
 						ImGui::Image((ImTextureID)(intptr_t)layerNorm->GetTextureID(), ImVec2(slotSize, slotSize), ImVec2(0, 1), ImVec2(1, 0));
@@ -1675,7 +1473,7 @@ void EditorUI::RenderInspector(SceneManager& scene, int winWidth, int winHeight)
 
 					// --- Displacement map slot ---
 					ImGui::Text("Displace");
-					ImGui::SameLine(70.0f);
+					ImGui::SameLine(ImGui::GetFontSize() * 5.0f);
 					Texture* layerDisp = layer.displacementMap;
 					if (layerDisp && layerDisp->GetTextureID() != 0) {
 						ImGui::Image((ImTextureID)(intptr_t)layerDisp->GetTextureID(), ImVec2(slotSize, slotSize), ImVec2(0, 1), ImVec2(1, 0));
@@ -1819,9 +1617,8 @@ void EditorUI::RenderInspector(SceneManager& scene, int winWidth, int winHeight)
 												selected->SetMaterial(loadedMat);
 												printf("[EditorUI] Auto-loaded material: %s\n", matPath.c_str());
 											} else {
-												Shader* s = new Shader();
-												s->CreateFromFiles(vPath.c_str(), fPath.c_str());
-												mat->SetShader(s);
+												Shader::CheckSharedSources();	// Picked again after an edit: compile it again
+												mat->SetShader(Shader::GetShared(vPath, fPath));
 											}
 										}
 									}
@@ -1937,7 +1734,10 @@ void EditorUI::RenderInspector(SceneManager& scene, int winWidth, int winHeight)
 				ImGui::PopID();
 			}
 			if (componentToRemove) {
+				SnapshotBeforeChange(scene);
 				selected->RemoveComponent(componentToRemove);
+				CommitChange(scene, "Remove Component");
+				scene.GetUndoManager().MarkDirty();
 			}
 
 			ImGui::Separator();
@@ -1945,6 +1745,7 @@ void EditorUI::RenderInspector(SceneManager& scene, int winWidth, int winHeight)
 				ImGui::OpenPopup("AddComponentPopup");
 			}
 			if (ImGui::BeginPopup("AddComponentPopup")) {
+				const size_t componentsBefore = selected->GetComponents().size();
 				if (ImGui::MenuItem("Lua Script")) {
 					selected->AddComponent<LuaScriptComponent>("");
 				}
@@ -1975,6 +1776,7 @@ void EditorUI::RenderInspector(SceneManager& scene, int winWidth, int winHeight)
 						printf("[EditorUI] WARNING: A Player component already exists in the scene.\n");
 					}
 				}
+				if (selected->GetComponents().size() != componentsBefore) scene.GetUndoManager().MarkDirty();
 				ImGui::EndPopup();
 			}
 		}
@@ -2137,6 +1939,38 @@ void EditorUI::TrackSettingsHistory(SceneManager& scene)
 		}, before, settingsBaseline, "Graphics settings"));
 }
 
+// What decides the frame rate, first: the overall quality, then the resolution
+void EditorUI::PerformanceSection(GraphicsSettings& g)
+{
+	ImGui::SeparatorText("Quality");
+	const int now = GraphicsPresets::Find(g);
+	const float width = (ImGui::GetContentRegionAvail().x - 3.0f * ImGui::GetStyle().ItemSpacing.x) / 4.0f;
+	for (int q = 0; q < GraphicsPresets::COUNT; q++) {
+		if (q) ImGui::SameLine();
+		if (q == now) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+		if (ImGui::Button(GraphicsPresets::Name(q), ImVec2(width, 0))) GraphicsPresets::Apply(g, q);
+		if (q == now) ImGui::PopStyleColor();
+		if (ImGui::IsItemHovered()) ImGui::SetTooltip("Shadows, reflections, global illumination, fog, distances and resolution.\nThe look (colours, sky, wind, exposure) stays as it is. Ctrl+Z goes back.");
+	}
+	if (now < 0) ImGui::TextDisabled("Custom");
+
+	int percent = (int)std::lround(g.renderScale * 100.0f);
+	if (ImGui::SliderInt("Render Scale", &percent, 40, 100, "%d%%")) g.renderScale = percent / 100.0f;
+	if (ImGui::IsItemHovered()) ImGui::SetTooltip("The scene is drawn at this share of the window's width and height, then scaled up and sharpened.\nThe quickest way to a higher frame rate: 70%% is half the pixels.");
+	ImGui::Checkbox("Dynamic Resolution", &g.dynamicResolution);
+	if (ImGui::IsItemHovered()) ImGui::SetTooltip("Lowers the render scale by itself while the graphics card cannot reach the target");
+	if (g.dynamicResolution) {
+		ImGui::SliderInt("Target", &g.targetFps, 30, 165, "%d fps");
+		int lowest = (int)std::lround(g.minRenderScale * 100.0f);
+		if (ImGui::SliderInt("Never Below", &lowest, 40, 100, "%d%%")) g.minRenderScale = lowest / 100.0f;
+	}
+	ImGui::Checkbox("VSync", &g.vsync);
+	ImGui::SliderInt("Frame Limit", &g.frameLimit, 0, 240, g.frameLimit ? "%d fps" : "none");
+	ImGui::SliderInt("In the Background", &g.backgroundFps, 0, 60, g.backgroundFps ? "%d fps" : "full speed");
+	if (ImGui::IsItemHovered()) ImGui::SetTooltip("While another program is in front (not while playing): the graphics card is free for it");
+	ImGui::Spacing();
+}
+
 void EditorUI::RenderGraphicsSettings(SceneManager* sceneManager)
 {
 	if (!windowState.isGraphicsSettingsOpen || !graphicsSettingsPtr) return;
@@ -2145,6 +1979,8 @@ void EditorUI::RenderGraphicsSettings(SceneManager* sceneManager)
 
 	if (ImGui::Begin("Graphics Settings", &windowState.isGraphicsSettingsOpen, ImGuiWindowFlags_NoCollapse))
 	{
+		ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
+		PerformanceSection(*graphicsSettingsPtr);
 		// Every section has its own reset; this one restores the whole window (asks first)
 		if (ImGui::Button("Reset All to Defaults", ImVec2(-1, 0))) ImGui::OpenPopup("Reset all graphics settings?");
 		if (ImGui::BeginPopupModal("Reset all graphics settings?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
@@ -2693,6 +2529,7 @@ void EditorUI::RenderGraphicsSettings(SceneManager* sceneManager)
 				graphicsSettingsPtr->debugShowHiZ = defaults.debugShowHiZ;
 			}
 		}
+		ImGui::PopItemWidth();
 	}
 	ImGui::End();
 }

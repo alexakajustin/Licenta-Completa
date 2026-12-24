@@ -151,7 +151,7 @@ MeshValue ReadObjectMesh(GameObject* obj, bool originalPrimitives, int planeCell
 			found = !part.vertices.empty();
 		}
 		else if (!current->GetModelSourcePath().empty()) {
-			if (Model* m = ServiceLocator::GetAssetManager()->GetModel(current->GetModelSourcePath())) {
+			if (Model* m = ServiceLocator::GetAssetManager()->GetLoadedModel(current->GetModelSourcePath())) {
 				AppendMeshes(part, m->GetMeshDataList());
 				found = !part.vertices.empty();
 			}
@@ -204,8 +204,7 @@ MeshValue SceneInputNode::RebuildFromCache()
 	else if (cachedPrimitiveType == "Sphere" || name.find("Sphere") != std::string::npos) data = PrimitiveGenerator::GetSphereData();
 	else if (cachedPrimitiveType == "Cube" || name.find("Cube") != std::string::npos) data = PrimitiveGenerator::GetCubeData();
 	else if (!cachedModelPath.empty()) {
-		Model* m = ServiceLocator::GetAssetManager()->GetModel(cachedModelPath);
-		ServiceLocator::GetAssetManager()->WaitForAll();
+		Model* m = ServiceLocator::GetAssetManager()->GetLoadedModel(cachedModelPath);
 		if (m) AppendMeshes(data, m->GetMeshDataList());
 	}
 	if (data.vertices.empty()) return MeshValue();

@@ -243,7 +243,7 @@ int SpawnInstancesNode::BuildGroups(NodeContext& ctx, GameObject* sourceObj, con
 
 	Model* model = nullptr;
 	if (sourceObj->GetModel() && sourceObj->GetModel()->GetMeshCount() > 0) model = sourceObj->GetModel();
-	if (!model && !sourceObj->GetModelSourcePath().empty()) model = ServiceLocator::GetAssetManager()->GetModel(sourceObj->GetModelSourcePath());
+	if (!model && !sourceObj->GetModelSourcePath().empty()) model = ServiceLocator::GetAssetManager()->GetLoadedModel(sourceObj->GetModelSourcePath());
 	if (!model)
 		for (auto* child : sourceObj->GetChildren())
 			if (child->GetModel() && child->GetModel()->GetMeshCount() > 0) { model = child->GetModel(); break; }

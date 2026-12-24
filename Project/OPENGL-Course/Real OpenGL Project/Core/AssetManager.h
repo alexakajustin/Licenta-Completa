@@ -6,9 +6,11 @@
 #include <vector>
 #include <mutex>
 #include <future>
+#include <memory>
 #include <GL/glew.h>
 
 class Model;
+class StagingBuffer;
 
 /**
  * @class AssetManager
@@ -46,10 +48,18 @@ public:
 
     // --- Model Management & Async Loading ---
     
+    // Returns at once; the model loads in the background (Model::IsReady)
     Model* GetModel(const std::string& path, bool loadIfMissing = true);
+    // Returns when the model is loaded, for code about to read its meshes. Any thread
+    Model* GetLoadedModel(const std::string& path);
     int GetActiveTasksCount();
     void Update();
     void WaitForAll();
+
+    /**
+     * @brief A short wait inside a loop of Update calls; ends early when a loader needs the main thread.
+     */
+    static void WaitForLoaders();
     void Clear();
 
     // --- Shader Registry (replaces g_ShaderNames) ---
@@ -76,6 +86,8 @@ private:
         std::string path;
         Model* model;
         std::future<void> future;
+        std::shared_ptr<StagingBuffer> staging; // Kept for its textures
     };
     std::vector<LoadingTask> activeTasks;
+    int finishingTasks = 0; // Loaded, their upload is running
 };

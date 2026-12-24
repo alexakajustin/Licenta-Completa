@@ -10,7 +10,7 @@
  *  - extinction = height fog (full density below baseHeight, exponential falloff above) shaped
  *    by a wind-blown 3D noise,
  *  - in-scattered light = sun x cascaded-shadow visibility x Henyey-Greenstein phase + ambient,
- * at one point whose depth is jittered every frame (Halton, the same for every froxel), blended
+ * at one point jittered inside the froxel every frame (Halton, the same for every froxel), blended
  * with the reprojected previous result: the jitter averages out into a smooth integral.
  * Output: rgb = scattering coefficient x incoming light, a = extinction coefficient.
  */
@@ -24,6 +24,7 @@ uniform sampler3D noiseVolume;            // Tileable Perlin-Worley (cloud_noise
 
 uniform ivec3 gridSize;
 uniform float fogRange;                   // View depth covered by the last slice
+uniform vec2 sideJitter;                  // [0, 1): where across the froxel
 uniform float depthJitter;                // [0, 1): where in its slice this frame samples
 uniform mat4 invProjection;
 uniform mat4 invView;
@@ -84,8 +85,8 @@ void main()
     ivec3 cell = ivec3(gl_GlobalInvocationID);
     if (any(greaterThanEqual(cell, gridSize))) return;
 
-    // View ray through the froxel centre, point at the jittered depth inside the slice
-    vec2 uv = (vec2(cell.xy) + 0.5) / vec2(gridSize.xy);
+    // View ray through a point of the froxel that moves every frame, at the jittered depth inside the slice
+    vec2 uv = (vec2(cell.xy) + sideJitter) / vec2(gridSize.xy);
     vec4 farPoint = invProjection * vec4(uv * 2.0 - 1.0, 1.0, 1.0);
     vec3 rayView = normalize(farPoint.xyz / farPoint.w);
     float viewDepth = SliceToDepth(float(cell.z) + depthJitter);

@@ -1,7 +1,10 @@
 #include "Core/GpuDispatch.h"
 #include "Core/AssetManager.h"
 #include "Rendering/Model.h"
+#include "Rendering/StagingBuffer.h"
+#include <chrono>
 #include <filesystem>
+#include <thread>
 
 std::string AssetManager::GetShaderPath(const std::string& filename) const
 {
@@ -77,61 +80,85 @@ Model* AssetManager::GetModel(const std::string& path, bool loadIfMissing)
     modelCache[path] = newModel;
 
     // Start CPU loading on a background thread
+    std::shared_ptr<StagingBuffer> staging = GpuDispatch::OnMainThread() ? StagingBuffer::Acquire() : StagingBuffer::Current();
     activeTasks.push_back({
         path,
         newModel,
         std::async(std::launch::async, [newModel, path]() {
             newModel->LoadModelCPU(path);
-        })
+        }),
+        staging
     });
 
     printf("[AssetManager] Started loading model: %s\n", path.c_str());
     return newModel;
 }
 
+void AssetManager::WaitForLoaders()
+{
+    if (GpuDispatch::OnMainThread()) GpuDispatch::WaitForWork(1);
+    else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+}
+
+Model* AssetManager::GetLoadedModel(const std::string& path)
+{
+    Model* model = GetModel(path);
+    while (model && !model->IsReady())
+    {
+        // The main thread finishes models (a worker asks it to: nobody else might be doing it now)
+        GpuDispatch::Run([this] { Update(); });
+        if (!model->IsReady()) WaitForLoaders();
+    }
+    return model;
+}
+
 int AssetManager::GetActiveTasksCount()
 {
     std::lock_guard<std::mutex> lock(cacheMutex);
-    return (int)activeTasks.size();
+    return (int)activeTasks.size() + finishingTasks;
 }
 
 void AssetManager::Update()
 {
-    // Loader threads hand GL work (embedded textures) to the main thread: serve it first
+    // Loader threads hand GL work (textures) to the main thread: serve it first
     GpuDispatch::Drain();
-    std::lock_guard<std::mutex> lock(cacheMutex);
+    if (std::shared_ptr<StagingBuffer> staging = StagingBuffer::Current()) staging->Recycle();
 
-    for (auto it = activeTasks.begin(); it != activeTasks.end(); )
+    // Not locked during the uploads: they may take a while, and other threads ask for models
+    std::vector<LoadingTask> ready;
     {
-        // Check if the future is ready
-        if (it->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        for (auto it = activeTasks.begin(); it != activeTasks.end(); )
         {
-            // CPU loading is done, now perform GPU upload on the main thread
-            it->model->LoadModelGPU();
-            printf("[AssetManager] Finished loading model: %s\n", it->path.c_str());
-            it = activeTasks.erase(it);
+            if (it->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+            {
+                ready.push_back(std::move(*it));
+                it = activeTasks.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
         }
-        else
-        {
-            ++it;
-        }
+        finishingTasks += (int)ready.size();
+    }
+    for (LoadingTask& task : ready)
+    {
+        // CPU loading is done, now perform GPU upload on the main thread
+        task.model->LoadModelGPU();
+        printf("[AssetManager] Finished loading model: %s\n", task.path.c_str());
+        std::lock_guard<std::mutex> lock(cacheMutex);
+        finishingTasks--;
     }
 }
 
 void AssetManager::WaitForAll()
 {
-    std::lock_guard<std::mutex> lock(cacheMutex);
-
-    for (auto& task : activeTasks)
+    while (GetActiveTasksCount() > 0)
     {
-        // The loader may hand GL work (embedded textures) to this thread: serve it while waiting
-        if (task.future.valid())
-            while (task.future.wait_for(std::chrono::milliseconds(1)) != std::future_status::ready) GpuDispatch::Drain();
-
-        task.model->LoadModelGPU();
-        printf("[AssetManager] Finished loading model (Sync Load): %s\n", task.path.c_str());
+        GpuDispatch::Run([this] { Update(); });
+        if (GetActiveTasksCount() > 0) WaitForLoaders();
     }
-    activeTasks.clear();
 }
 
 void AssetManager::Clear()

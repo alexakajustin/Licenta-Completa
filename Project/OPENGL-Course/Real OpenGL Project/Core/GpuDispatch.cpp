@@ -1,5 +1,6 @@
 #include "Core/GpuDispatch.h"
 
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <exception>
@@ -19,7 +20,7 @@ namespace
 	std::thread::id g_MainThread;
 	bool g_MainThreadSet = false;
 	std::mutex g_Mutex;
-	std::condition_variable g_Done;
+	std::condition_variable g_Done, g_Work;
 	std::deque<std::shared_ptr<Job>> g_Queue;
 }
 
@@ -45,8 +46,15 @@ namespace GpuDispatch
 		job->work = work;
 		std::unique_lock<std::mutex> lock(g_Mutex);
 		g_Queue.push_back(job);
+		g_Work.notify_all();
 		g_Done.wait(lock, [&] { return job->done; });
 		if (job->error) std::rethrow_exception(job->error);
+	}
+
+	void WaitForWork(int maxMilliseconds)
+	{
+		std::unique_lock<std::mutex> lock(g_Mutex);
+		g_Work.wait_for(lock, std::chrono::milliseconds(maxMilliseconds), [] { return !g_Queue.empty(); });
 	}
 
 	int Drain()

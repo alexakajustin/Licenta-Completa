@@ -4,6 +4,7 @@
 #include "Application.h"
 
 #include "imgui.h"
+#include "External Libs/ImGUI/imgui_internal.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
 
@@ -30,8 +31,14 @@
 #include "Procedural/TerrainChunks.h"
 #include "Procedural/ChunkWorld.h"
 #include "Core/GpuDispatch.h"
+#include "Editor/EditorLog.h"
+#include "Editor/EditorTheme.h"
+#include "Scene/UndoManager.h"
+#include <chrono>
+#include <filesystem>
 #include <iostream>
 #include <map>
+#include <unordered_set>
 #include <fstream>
 #include "External Libs/nlohmann/json.hpp"
 
@@ -89,9 +96,11 @@ void GLAPIENTRY MessageCallback(GLenum source, GLenum type, GLuint id, GLenum se
 		}
 		
 		// Break here to catch the exact cause of the glUniform4f error
+#ifdef _DEBUG
 		if (std::string(message).find("glUniform4f") != std::string::npos) {
 			abort();
 		}
+#endif
 	}
 	// For subsequent hits, throttle to once per second with a summary count
 	else if (now - state.lastTime > 1.0)
@@ -130,7 +139,11 @@ bool Application::Init()
 
 	// Window
 	mainWindow = Window(1920, 1080);
-	mainWindow.Initialise();
+	if (mainWindow.Initialise() != 0) {
+		MessageBoxA(nullptr, "The engine needs a graphics card and a driver with OpenGL 4.6.\n\nUpdate the graphics driver and try again. On a laptop with two graphics cards, choose the fast one for this program in the driver's settings.",
+			"RAMY Engine", MB_OK | MB_ICONERROR);
+		return false;
+	}
 
 	// Enable OpenGL Debug Output
 	glEnable(GL_DEBUG_OUTPUT);
@@ -140,7 +153,7 @@ bool Application::Init()
 	glDebugMessageCallback(MessageCallback, 0);
 
 	// Camera
-	camera = Camera(glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, 0.0f, 1.0f, 0.25f);
+	camera = Camera(glm::vec3(0.0f, 0.0f, 0.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, 0.0f, 5.0f, 0.25f);
 
 	// Renderer (shaders + skybox)
 	renderer.Init();
@@ -176,34 +189,14 @@ bool Application::Init()
 	// windows of their own, e.g. the Script Editor on a second monitor. Layout code that works in
 	// main-window coordinates offsets by GetMainViewport()->Pos.
 	io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
+	io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
 	
-	// Load Modern System Font (Segoe UI) at 18px
-	if (GetFileAttributesA("C:\\Windows\\Fonts\\segoeui.ttf") != INVALID_FILE_ATTRIBUTES) {
-		io.Fonts->AddFontFromFileTTF("C:\\Windows\\Fonts\\segoeui.ttf", 18.0f);
-	} else {
-		// Fallback: Just scale the default font
-		io.FontGlobalScale = 1.15f; 
-	}
-
-	// Monospace font for the Script Editor (the first font added stays the UI default)
-	for (const char* mono : { "C:\\Windows\\Fonts\\CascadiaMono.ttf", "C:\\Windows\\Fonts\\consola.ttf" })
-	{
-		if (GetFileAttributesA(mono) != INVALID_FILE_ATTRIBUTES)
-		{
-			ScriptEditor::SetCodeFont(io.Fonts->AddFontFromFileTTF(mono, 16.0f));
-			break;
-		}
-	}
-
-	SetupModernTheme();
-	if (io.ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
-	{
-		// Platform windows are real OS windows: square corners and an opaque background
-		ImGui::GetStyle().WindowRounding = 0.0f;
-		ImGui::GetStyle().Colors[ImGuiCol_WindowBg].w = 1.0f;
-	}
+	EditorTheme::LoadFonts();
 	ImNodes::StyleColorsDark();
-	SetupModernNodeTheme();
+	session.Load(editorUI.GetWindowState());
+	editorUI.SetSession(&session);
+	editorUI.SetSurfaceAt([this](const glm::vec2& at, glm::vec3& hit) { return SurfaceAt(at, hit); });
+	UpdateTheme();
 	ImGui_ImplGlfw_InitForOpenGL(mainWindow.getWindow(), true);
 	ImGui_ImplOpenGL3_Init("#version 460");
 
@@ -216,7 +209,11 @@ bool Application::Init()
 	sceneManager.SetGraphicsSettings(&graphicsSettings);
 
 	// Enable VSync — caps FPS to monitor refresh rate, prevents GPU from running at 100%
-	glfwSwapInterval(1);
+	glfwSwapInterval(graphicsSettings.vsync ? 1 : 0);
+	vsyncApplied = graphicsSettings.vsync;
+	renderScale.Init();
+	savedSettings = std::make_unique<GraphicsSettings>();
+	std::memcpy(savedSettings.get(), &graphicsSettings, sizeof(GraphicsSettings));
 
 	// Initialize editor subsystems
 	sceneManager.InitPicking((int)mainWindow.getBufferWidth(), (int)mainWindow.getBufferHeight());
@@ -267,25 +264,17 @@ void Application::SetupScene()
 	plane->SetPrimitiveType("Plane");
 	sceneManager.AddObject(plane);
 
-	// Create a test object for Lua script
-	GameObject* testBox = new GameObject("LuaTestBox");
-	testBox->GetTransform().SetPosition(glm::vec3(0.0f, 5.0f, 0.0f));
-	testBox->SetMesh(PrimitiveGenerator::CreateCube());
-	testBox->SetPrimitiveType("Cube");
-	testBox->AddComponent<LuaScriptComponent>("Assets/scripts/rotate_test.lua");
-	sceneManager.AddObject(testBox);
+	GameObject* cube = new GameObject("Cube");
+	cube->GetTransform().SetPosition(glm::vec3(0.0f, 1.5f, 0.0f));
+	cube->SetMesh(PrimitiveGenerator::CreateCube());
+	cube->SetPrimitiveType("Cube");
+	sceneManager.AddObject(cube);
 
-	// The editor camera frames the test box: in front of it, a little above, looking down at it
-	// (it started at the origin, level with the plane and under the box)
-	{
-		const glm::vec3 target = testBox->GetTransform().GetPosition();
-		const glm::vec3 eye = target + glm::vec3(8.0f, 4.0f, 12.0f);
-		const glm::vec3 dir = glm::normalize(target - eye);
-		camera.setCameraPosition(eye);
-		camera.setYaw(glm::degrees(std::atan2(dir.z, dir.x)));
-		camera.setPitch(glm::degrees(std::asin(dir.y)));
-		camera.update();
-	}
+	// The editor camera frames the cube: in front of it, a little above, looking down at it
+	camera.setYaw(-123.7f);
+	camera.setPitch(-15.5f);
+	camera.update();
+	camera.Frame(cube->GetTransform().GetPosition(), 12.0f);
 
 	// Reset Directional Light
 	if (mainLight.GetDirectionPtr()) {
@@ -310,14 +299,19 @@ void Application::UpdateProjection()
 
 void Application::Run()
 {
-	while (!mainWindow.getShouldClose())
+	bool quit = false;
+	while (!quit)
 	{
 		// Input and Window system events
 		glfwPollEvents();
+		if (mainWindow.getShouldClose()) {
+			glfwSetWindowShouldClose(mainWindow.getWindow(), GLFW_FALSE);
+			session.AfterSaving(sceneManager, [&quit] { quit = true; });
+		}
 
 		// Timing
 		GLfloat now = (GLfloat)glfwGetTime();
-		deltaTime = now - lastTime;
+		deltaTime = std::min(now - lastTime, 0.25f);	// A scene that loaded for a minute is not a minute of flying
 		lastTime = now;
 
 		ServiceLocator::GetAssetManager()->Update();
@@ -344,44 +338,15 @@ void Application::Run()
 			io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
 		}
 
+		UpdateTheme();	// Before the frame: it may have moved to another monitor
 		ImGui::NewFrame();
+		mainWindow.setEscapeBlocked(io.WantTextInput || sceneManager.GetActiveDragAxis() != 0 || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel));
 		GpuDispatch::Drain(); // GL work background world generation is waiting for
 		
 		// Get physical framebuffer size (pixels) for 3D
 		int fbw, fbh;
 		glfwGetFramebufferSize(mainWindow.getWindow(), &fbw, &fbh);
 		if (fbw == 0 || fbh == 0) { fbw = 1; fbh = 1; }
-
-		// Get logical window size (screen units) for UI layout
-		int ww, wh;
-		glfwGetWindowSize(mainWindow.getWindow(), &ww, &wh);
-		
-		bool isMinimized = glfwGetWindowAttrib(mainWindow.getWindow(), GLFW_ICONIFIED);
-
-		if (ww < 1000 || wh < 700 || isMinimized) {
-			editorUI.GetWindowState().skipLayoutSave = true;
-		} else {
-			editorUI.GetWindowState().skipLayoutSave = false;
-		}
-
-		// Layout Responsiveness: If main window size changed, force UI items back to their relative positions
-		if (fbw != lastWindowWidth || fbh != lastWindowHeight)
-		{
-			if (!isMinimized && fbw > 0 && fbh > 0) {
-				editorUI.GetWindowState().forceLayout = true;
-			}
-			lastWindowWidth = fbw;
-			lastWindowHeight = fbh;
-		}
-
-		// 1. Process Splitter Logic (Early frame for zero lag)
-		editorUI.UpdateLayoutLogic();
-
-		// 2. Update Viewport Metadata (Using fresh positions)
-		editorUI.UpdateViewportMetadata();
-
-
-
 
 		// ========== Input: Editor vs Play Mode ==========
 		int activeTab = editorUI.GetWindowState().activeViewportTab;
@@ -393,7 +358,6 @@ void Application::Run()
 			{
 				if (activeTab == 0) // Switched to Scene tab
 				{
-					glfwSetInputMode(mainWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
 					mainWindow.setCursorEnabled(true);
 				}
 				else if (activeTab == 1) // Switched to Game tab
@@ -401,12 +365,10 @@ void Application::Run()
 					Player* player = sceneManager.FindPlayer();
 					if (player)
 					{
-						glfwSetInputMode(mainWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_DISABLED);
 						mainWindow.setCursorEnabled(false);
 					}
 					else
 					{
-						glfwSetInputMode(mainWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
 						mainWindow.setCursorEnabled(true);
 					}
 				}
@@ -441,7 +403,7 @@ void Application::Run()
 		// 2. Editor Camera Input (Only if Scene tab is active)
 		if (activeTab == 0)
 		{
-			inputHandler.UpdateCamera(mainWindow, camera, deltaTime);
+			inputHandler.UpdateCamera(mainWindow, camera, deltaTime, editorUI, sceneManager.GetActiveDragAxis() != 0);
 		}
 
 		// Debug info
@@ -451,10 +413,10 @@ void Application::Run()
 		debugOverlay.SetViewportInfo(fbw, fbh);
 
 		// Editor UI 
-		// Since docking is not available, we use fixed window layout to emulate Unity
-		
 		// 1. Render Top Bar first
 		editorUI.RenderMainMenuBar(sceneManager, sceneManager.GetNodeGraph(), &camera, playState == PlayState::PlayMode);
+		session.BeginFrame(editorUI.GetWindowState(), sceneManager, playState == PlayState::PlayMode, ImGui::GetIO().Framerate,
+			renderScale.GetGpuMs(), currentViewportWidth / (float)std::max(displayWidth, 1));
 
 		// Define the progress callback for both loading projects and executing graphs
 		std::string progressTitle = "Loading...";
@@ -465,14 +427,17 @@ void Application::Run()
 			ImGui::NewFrame();
 
 			ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-			ImGui::SetNextWindowSize(ImVec2(450, 150));
+			ImGui::SetNextWindowSize(ImVec2(ImGui::GetFontSize() * 28.0f, 0));
 			ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 8.0f);
-			ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.08f, 0.08f, 0.10f, 0.98f));
-			ImGui::Begin("ProgressWindow", nullptr, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
+			ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_PopupBg));
+			ImGui::PushStyleColor(ImGuiCol_Border, EditorTheme::Accent);
+			ImGui::Begin("ProgressWindow", nullptr, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoTitleBar);
 
-			ImGui::SetCursorPosY(ImGui::GetCursorPosY() + 10.0f);
-			ImGui::Text(progressTitle.c_str());
-			ImGui::TextColored(ImVec4(0.61f, 0.31f, 0.91f, 1.0f), "%s", msg.c_str());
+			ImGui::DockSpace(ImHashStr("EditorDock"), ImVec2(0, 0), ImGuiDockNodeFlags_KeepAliveOnly);	// The panels are not drawn meanwhile: they keep their places
+			ImGui::PushFont(EditorTheme::Bold(), 0.0f);
+			ImGui::TextUnformatted(progressTitle.c_str());
+			ImGui::PopFont();
+			ImGui::TextDisabled("%s", msg.c_str());
 
 			ImGui::Spacing();
 			char buf[32];
@@ -484,7 +449,7 @@ void Application::Run()
 			ImGui::ProgressBar(nodePct / 100.0f, ImVec2(-1, 20), buf);
 
 			ImGui::End();
-			ImGui::PopStyleColor();
+			ImGui::PopStyleColor(2);
 			ImGui::PopStyleVar();
 
 			ImGui::Render();
@@ -504,28 +469,29 @@ void Application::Run()
 		glm::vec2 vSize = editorUI.GetViewportSize();
 		int vWidth = (int)vSize.x;
 		int vHeight = (int)vSize.y;
-		if (vWidth < 1) vWidth = 1;
-		if (vHeight < 1) vHeight = 1;
+		if (vWidth < 2 || vHeight < 2) { vWidth = std::max(displayWidth, 64); vHeight = std::max(displayHeight, 64); }	// Not laid out yet, or closed to nothing
+		displayWidth = vWidth;
+		displayHeight = vHeight;
 
 		float aspect = (float)vWidth / (float)vHeight;
 		float finalFarPlane = 20000.0f; // Stable 20km horizon
 		projection = glm::perspective(glm::radians(60.0f), aspect, 0.1f, finalFarPlane);
 
-		if (vWidth != currentViewportWidth || vHeight != currentViewportHeight || vWidth == 0 || vHeight == 0)
+		// The scene is drawn at a share of the size it is shown at
+		const float scale = renderScale.Update(graphicsSettings, deltaTime);
+		const int sceneWidth = std::max(1, (int)std::lround(vWidth * scale)), sceneHeight = std::max(1, (int)std::lround(vHeight * scale));
+		if (sceneWidth != currentViewportWidth || sceneHeight != currentViewportHeight)
 		{
-			ResizeViewportFBO(vWidth, vHeight);
-			ResizeRefractionFBO(vWidth, vHeight); // Full resolution for crisp refraction
+			ResizeViewportFBO(sceneWidth, sceneHeight);
+			ResizeRefractionFBO(sceneWidth, sceneHeight); // Full resolution for crisp refraction
 		}
+		renderScale.BeginFrame();
 		glm::mat4 view = camera.calculateViewMatrix();
 		glm::vec3 activeCameraPos = camera.getCameraPosition();
 
 		// Override the entire rendering pipeline to use the Game Camera if the Game Tab is active
 		if (playState == PlayState::PlayMode && uiState.activeViewportTab == 1) {
-			int gw = currentGameViewportWidth > 0 ? currentGameViewportWidth : vWidth;
-			int gh = currentGameViewportHeight > 0 ? currentGameViewportHeight : vHeight;
-			if (gw < 1) gw = 1;
-			if (gh < 1) gh = 1;
-			projection = glm::perspective(glm::radians(60.0f), (float)gw / (float)gh, 0.1f, 20000.0f);
+			projection = glm::perspective(glm::radians(60.0f), aspect, 0.1f, 20000.0f);
 			view = gameCamera.calculateViewMatrix();
 			activeCameraPos = gameCamera.getCameraPosition();
 		}
@@ -602,7 +568,7 @@ void Application::Run()
 
 		// 1. Reflection pass (while water can be seen)
 		const bool mirror = planarReflection.Update(sceneManager, activeCameraPos, projection, view, deltaTime);
-		sceneManager.SetPlanarReflection(0, planarReflection.GetPlane(), glm::mat4(1.0f));
+		sceneManager.ClearPlanarReflection();
 		if (mirror) {
 			debugOverlay.BeginPass("Reflection");
 			const float scale = glm::clamp(graphicsSettings.waterReflectionScale, 0.25f, 1.0f);
@@ -617,7 +583,6 @@ void Application::Run()
 			debugOverlay.EndPass("Reflection");
 		} else {
 			reflectionSky.InvalidateHistory();
-			planarReflection.InvalidateHistory();
 		}
 
 		// 2. Final Scene Render (Viewport FBO)
@@ -762,18 +727,22 @@ void Application::Run()
 		prevSceneViewProj = projection * view;
 		prevSceneWidth = currentViewportWidth;
 		prevSceneHeight = currentViewportHeight;
+		const GLuint shownTexture = renderScale.Present(viewportTexture, currentViewportWidth, currentViewportHeight,
+			displayWidth, displayHeight, graphicsSettings.upscaleSharpness, [this]() { RenderQuad(); });
+		renderScale.EndFrame();
 
 		// Scene Selection (Move before depth clear so we can use scene depth)
 		if (activeTab == 0)
 		{
-			inputHandler.UpdateEditor(mainWindow, camera, sceneManager, projection, editorUI, viewportFBO);
+			inputHandler.UpdateEditor(mainWindow, camera, sceneManager, projection, editorUI, viewportFBO,
+				glm::ivec2(currentViewportWidth, currentViewportHeight));
 		}
 
 		// Render gizmos/icons AFTER SSAO so depth buffer had valid object data for SSAO
 		if (activeTab == 0)
 		{
-			glBindFramebuffer(GL_FRAMEBUFFER, viewportFBO);
-			glViewport(0, 0, currentViewportWidth, currentViewportHeight);
+			glBindFramebuffer(GL_FRAMEBUFFER, renderScale.GetFBO());
+			glViewport(0, 0, displayWidth, displayHeight);
 			glClear(GL_DEPTH_BUFFER_BIT); // Always render gizmos/icons on top of the scene
 			sceneManager.RenderIcons(projection, view);
 			glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -781,14 +750,20 @@ void Application::Run()
 
 		// Both Scene and Game tabs now use the same fully-featured viewport texture. 
 		// The active camera is seamlessly swapped in the main pipeline depending on the active tab.
-		editorUI.Render(sceneManager, projection, view, camera.getCameraPosition(), viewportTexture, &camera, &inputHandler, viewportTexture, playState == PlayState::PlayMode);
+		editorUI.Render(sceneManager, projection, view, camera.getCameraPosition(), shownTexture, &camera, &inputHandler, shownTexture, playState == PlayState::PlayMode);
 		
-		assetBrowser.Render(sceneManager, uiState);
-		NodeEditorAction graphAction = nodeEditorUI.Render(sceneManager, &plainTexture, &plainMaterial, uiState);
-		nodeBuilderUI.Render(sceneManager.GetNodeGraph(), uiState);
-		scriptEditor.Render(sceneManager, uiState.isScriptEditorOpen);
-		editorUI.RenderGraphicsSettings(&sceneManager);
-
+		NodeEditorAction graphAction = NodeEditorAction::None;
+		if (!uiState.viewportOnly) {
+			assetBrowser.Render(sceneManager, uiState);
+			graphAction = nodeEditorUI.Render(sceneManager, &plainTexture, &plainMaterial, uiState);
+			nodeBuilderUI.Render(sceneManager.GetNodeGraph(), uiState);
+			scriptEditor.Render(sceneManager, uiState.isScriptEditorOpen);
+			editorUI.RenderGraphicsSettings(&sceneManager);
+			EditorLog::RenderConsole(&uiState.isConsoleOpen);
+		}
+		session.RenderDialogs(uiState, sceneManager, [this] { return SaveSceneFile(false); },
+			[this](const std::string& path) { editorUI.RequestSceneLoad(path); });
+		EditorLog::RenderToasts();
 
 		// Editor picking & gizmo (REMOVED: moved up)
 
@@ -798,22 +773,30 @@ void Application::Run()
 		debugOverlay.EndFrame();
 
 		// Debug overlay + ImGui render
-		debugOverlay.Render(uiState);
-
-		// 3. Render Splitter Visuals (On top of EVERYTHING)
-		editorUI.UpdateLayoutVisual();
+		if (!uiState.viewportOnly) debugOverlay.Render(uiState);
 
 		ImGui::Render();
 
 		ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+		if (onFrame) onFrame(frameNumber++, *this);
 		RenderImGuiPlatformWindows();
 
 		// UpdateProjection() was removed here as it is now handled at the start of the loop with dynamic far planes
 
 		mainWindow.swapBuffers();
 
-		// Reset forceLayout after ALL ImGui panels have rendered for this frame
-		editorUI.GetWindowState().forceLayout = false;
+		if (vsyncApplied != graphicsSettings.vsync) {
+			vsyncApplied = graphicsSettings.vsync;
+			glfwSwapInterval(vsyncApplied ? 1 : 0);
+		}
+		{
+			// Another program in front: it gets the graphics card (a game being played goes on)
+			int limit = graphicsSettings.frameLimit;
+			if (playState != PlayState::PlayMode && graphicsSettings.backgroundFps > 0 && !FramePacer::ProgramInFront())
+				limit = limit > 0 ? std::min(limit, graphicsSettings.backgroundFps) : graphicsSettings.backgroundFps;
+			framePacer.Wait(limit);
+		}
+		SaveChangedSettings();
 
 		// A scene opened from the Project window
 		{
@@ -821,38 +804,38 @@ void Application::Run()
 			if (!sceneToOpen.empty()) editorUI.RequestSceneLoad(sceneToOpen);
 		}
 
-		// Handle pending scene file actions
-		auto sceneAction = editorUI.GetPendingSceneAction();
-		if (sceneAction != EditorUI::SceneAction::None)
+		// Handle pending scene file actions. What would lose unsaved work asks first, and goes on
+		// from here once that is answered
+		const auto asked = editorUI.GetPendingSceneAction();
+		if (asked != EditorUI::SceneAction::None)
 		{
-			if (playState == PlayState::PlayMode && (sceneAction == EditorUI::SceneAction::Load || sceneAction == EditorUI::SceneAction::New)) {
-				StopPlayMode();
-			}
-
-			if (sceneAction == EditorUI::SceneAction::Save)
-			{
-				SceneSerializer::SaveScene(editorUI.GetPendingScenePath(), sceneManager, &camera);
-			}
-			else if (sceneAction == EditorUI::SceneAction::Load)
-			{
-				progressTitle = "Loading Project...";
-				SceneSerializer::LoadScene(editorUI.GetPendingScenePath(), sceneManager,
-					mainLight, pointLights, pointLightCount, spotLights, spotLightCount,
-					&plainTexture, &plainMaterial, &camera, progressCallback);
-			}
-			else if (sceneAction == EditorUI::SceneAction::New)
-			{
-				sceneManager.Clear();
-				pointLightCount = 0;
-				spotLightCount = 0;
-				SetupScene();
-			}
-			globalIllumination.Invalidate();
-			volumetricFog.InvalidateHistory(); taa.Invalidate(); planarReflection.InvalidateHistory(); postProcess.Invalidate(); prevSceneColor = 0;
-			if (sceneAction != EditorUI::SceneAction::Save) nodeEditorUI.ResetHistory(); // Graph undo belongs to the old scene
+			std::string path = editorUI.GetPendingScenePath();
 			editorUI.ClearPendingSceneAction();
+			if (asked == EditorUI::SceneAction::Save || asked == EditorUI::SceneAction::SaveAs) SaveSceneFile(asked == EditorUI::SceneAction::SaveAs);
+			else {
+				if (playState == PlayState::PlayMode) StopPlayMode();
+				session.AfterSaving(sceneManager, [this, asked, path] { nextSceneAction = asked; nextScenePath = path; });
+			}
 		}
-
+		if (nextSceneAction != EditorUI::SceneAction::None)
+		{
+			const auto action = nextSceneAction;
+			nextSceneAction = EditorUI::SceneAction::None;
+			if (action == EditorUI::SceneAction::Open) nextScenePath = SceneSerializer::OpenFileDialog();
+			if (action == EditorUI::SceneAction::New) NewScene();
+			else if (!nextScenePath.empty()) {
+				progressTitle = "Opening " + std::filesystem::path(nextScenePath).stem().string();
+				OpenScene(nextScenePath, progressCallback);
+			}
+		}
+		if (session.AutosaveDue(sceneManager, playState == PlayState::PlayMode)) {
+			const std::string copy = session.AutosavePath();
+			if (SceneSerializer::SaveScene(copy, sceneManager, &camera)) printf("[Editor] Unsaved changes copied to %s\n", copy.c_str());
+		}
+		{
+			const std::string title = session.SceneName() + (sceneManager.GetUndoManager().IsDirty() ? "* - RAMY Engine" : " - RAMY Engine");
+			if (title != windowTitle) { windowTitle = title; glfwSetWindowTitle(mainWindow.getWindow(), title.c_str()); }
+		}
 
 		if (graphAction == NodeEditorAction::ExecutePipeline) {
 			progressTitle = "Executing Pipeline...";
@@ -863,7 +846,10 @@ void Application::Run()
 			sceneManager.GetNodeGraph().Execute(sceneManager, &plainTexture, &plainMaterial, progressCallback);
 		}
 		// Running changes the graphs' state (seeds rolled, what nodes own): not an edit to undo
-		if (graphAction != NodeEditorAction::None) nodeEditorUI.OnGraphsExecuted(sceneManager);
+		if (graphAction != NodeEditorAction::None) {
+			nodeEditorUI.OnGraphsExecuted(sceneManager);
+			sceneManager.GetUndoManager().MarkDirty();
+		}
 
 		// Handle pending Play/Stop actions
 		auto playAction = editorUI.GetPendingPlayAction();
@@ -881,7 +867,104 @@ void Application::Run()
 		}
 	}
 
+	if (playState == PlayState::PlayMode) StopPlayMode();
 	SaveGraphicsSettings();
+	session.Save(editorUI.GetWindowState());
+}
+
+bool Application::SaveSceneFile(bool chooseName)
+{
+	if (playState == PlayState::PlayMode) {
+		EditorLog::Toast(EditorLog::Level::Warning, "Stop the game to save: the scene is not where you left it while it runs.");
+		return false;
+	}
+	std::string path = chooseName ? "" : session.ScenePath();
+	if (path.empty()) path = SceneSerializer::SaveFileDialog();
+	if (path.empty()) return false;
+	if (!SceneSerializer::SaveScene(path, sceneManager, &camera)) {
+		EditorLog::Toast(EditorLog::Level::Error, "The scene could not be saved. The file is as it was before; the Console says why.");
+		return false;
+	}
+	sceneManager.GetUndoManager().MarkSaved();
+	session.SceneOpened(path);
+	session.Save(editorUI.GetWindowState());
+	EditorLog::Toast(EditorLog::Level::Success, "Saved " + session.SceneName());
+	return true;
+}
+
+void Application::NewScene()
+{
+	sceneManager.Clear();
+	pointLightCount = 0;
+	spotLightCount = 0;
+	SetupScene();
+	SceneReplaced("");
+}
+
+void Application::OpenScene(const std::string& path, const std::function<void(float, float, const std::string&)>& progress)
+{
+	bool opened = false;
+	try {
+		opened = SceneSerializer::LoadScene(path, sceneManager, mainLight, pointLights, pointLightCount, spotLights, spotLightCount,
+			&plainTexture, &plainMaterial, &camera, progress);
+	}
+	catch (const std::exception& e) {
+		// Half a scene is worse than none
+		printf("[Application] ERROR: %s could not be opened: %s\n", path.c_str(), e.what());
+		NewScene();
+	}
+	if (!opened) {
+		EditorLog::Toast(EditorLog::Level::Error, std::filesystem::path(path).filename().string() + " could not be opened. The Console says why.");
+		return;
+	}
+	SceneReplaced(path);
+}
+
+void Application::SceneReplaced(const std::string& path)
+{
+	globalIllumination.Invalidate();
+	volumetricFog.InvalidateHistory(); taa.Invalidate(); planarReflection.InvalidateHistory(); postProcess.Invalidate(); prevSceneColor = 0;
+	nodeEditorUI.ResetHistory(); // Graph undo belongs to the old scene
+	sceneManager.GetUndoManager().MarkSaved();
+	session.SceneOpened(path);
+	session.Save(editorUI.GetWindowState());
+}
+
+void Application::SaveChangedSettings()
+{
+	// Kept as they are changed, not only at the end: a crash does not lose them
+	if (std::memcmp(savedSettings.get(), &graphicsSettings, sizeof(GraphicsSettings)) == 0) { settingsChangedFor = 0.0f; return; }
+	settingsChangedFor += deltaTime;
+	if (settingsChangedFor < 2.0f || ImGui::IsAnyItemActive()) return;
+	SaveGraphicsSettings();
+	std::memcpy(savedSettings.get(), &graphicsSettings, sizeof(GraphicsSettings));
+}
+
+void Application::UpdateTheme()
+{
+	float monitorX = 1.0f, monitorY = 1.0f;
+	glfwGetWindowContentScale(mainWindow.getWindow(), &monitorX, &monitorY);
+	const bool playing = playState == PlayState::PlayMode;
+	if (themeScale == session.uiScale && themeMonitor == monitorX && themePlaying == playing) return;
+	themeScale = session.uiScale;
+	themeMonitor = monitorX;
+	themePlaying = playing;
+	EditorTheme::Apply(themeScale, themeMonitor, playing);
+}
+
+bool Application::SurfaceAt(const glm::vec2& at, glm::vec3& hit)
+{
+	if (displayWidth < 1 || displayHeight < 1) return false;
+	const glm::vec2 uv(at.x / displayWidth, 1.0f - at.y / displayHeight);
+	if (uv.x < 0.0f || uv.y < 0.0f || uv.x >= 1.0f || uv.y >= 1.0f) return false;
+	float depth = 1.0f;
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, viewportFBO);
+	glReadPixels((int)(uv.x * currentViewportWidth), (int)(uv.y * currentViewportHeight), 1, 1, GL_DEPTH_COMPONENT, GL_FLOAT, &depth);
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, 0);
+	if (depth >= 1.0f || depth <= 0.0f) return false;
+	const glm::vec4 world = glm::inverse(prevSceneViewProj) * glm::vec4(uv.x * 2.0f - 1.0f, uv.y * 2.0f - 1.0f, depth * 2.0f - 1.0f, 1.0f);
+	hit = glm::vec3(world) / world.w;
+	return std::isfinite(hit.x + hit.y + hit.z);
 }
 
 void Application::InitViewportFBO()
@@ -969,11 +1052,6 @@ void Application::ResizeViewportFBO(int width, int height)
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, width, height, 0, GL_DEPTH_COMPONENT, GL_FLOAT, NULL);
 
 	printf("Viewport FBO resized to %dx%d\n", width, height);
-}
-
-void Application::SetupDockSpace()
-{
-    // Not supported without docking branch
 }
 
 void Application::InitPostEffects()
@@ -1104,6 +1182,14 @@ void Application::LoadGraphicsSettings()
 			if (j.contains("lod" + n + "Enabled")) graphicsSettings.lodEnabled[i] = j["lod" + n + "Enabled"];
 			if (j.contains("lod" + n + "Distance")) graphicsSettings.lodDistance[i] = j["lod" + n + "Distance"];
 		}
+		if (j.contains("renderScale")) graphicsSettings.renderScale = j["renderScale"];
+		if (j.contains("upscaleSharpness")) graphicsSettings.upscaleSharpness = j["upscaleSharpness"];
+		if (j.contains("dynamicResolution")) graphicsSettings.dynamicResolution = j["dynamicResolution"];
+		if (j.contains("minRenderScale")) graphicsSettings.minRenderScale = j["minRenderScale"];
+		if (j.contains("targetFps")) graphicsSettings.targetFps = j["targetFps"];
+		if (j.contains("vsync")) graphicsSettings.vsync = j["vsync"];
+		if (j.contains("frameLimit")) graphicsSettings.frameLimit = j["frameLimit"];
+		if (j.contains("backgroundFps")) graphicsSettings.backgroundFps = j["backgroundFps"];
 		if (j.contains("lodCrossfade")) graphicsSettings.lodCrossfade = j["lodCrossfade"];
 		if (j.contains("taaEnabled")) graphicsSettings.taaEnabled = j["taaEnabled"];
 		if (j.contains("taaSharpness")) graphicsSettings.taaSharpness = j["taaSharpness"];
@@ -1226,6 +1312,14 @@ void Application::SaveGraphicsSettings()
 		j["lod" + n + "Enabled"] = graphicsSettings.lodEnabled[i];
 		j["lod" + n + "Distance"] = graphicsSettings.lodDistance[i];
 	}
+	j["renderScale"] = graphicsSettings.renderScale;
+	j["upscaleSharpness"] = graphicsSettings.upscaleSharpness;
+	j["dynamicResolution"] = graphicsSettings.dynamicResolution;
+	j["minRenderScale"] = graphicsSettings.minRenderScale;
+	j["targetFps"] = graphicsSettings.targetFps;
+	j["vsync"] = graphicsSettings.vsync;
+	j["frameLimit"] = graphicsSettings.frameLimit;
+	j["backgroundFps"] = graphicsSettings.backgroundFps;
 	j["lodCrossfade"] = graphicsSettings.lodCrossfade;
 	j["taaEnabled"] = graphicsSettings.taaEnabled;
 	j["taaSharpness"] = graphicsSettings.taaSharpness;
@@ -1344,83 +1438,12 @@ void Application::RenderImGuiPlatformWindows()
 	glfwMakeContextCurrent(backupContext);
 }
 
-void Application::SetupModernTheme()
-{
-	auto& style = ImGui::GetStyle();
-	auto& colors = style.Colors;
-
-	// Modern Rounding 
-	style.WindowRounding = 6.0f;
-	style.ChildRounding = 4.0f;
-	style.FrameRounding = 4.0f;
-	style.PopupRounding = 4.0f;
-	style.ScrollbarRounding = 9.0f;
-	style.GrabRounding = 4.0f;
-	style.TabRounding = 4.0f;
-	style.WindowBorderSize = 0.0f;
-	style.FramePadding = ImVec2(5, 5);
-
-	// Cyber-Purple/Black Palette
-	colors[ImGuiCol_Text] = ImVec4(0.95f, 0.95f, 0.95f, 1.00f);
-	colors[ImGuiCol_TextDisabled] = ImVec4(0.50f, 0.50f, 0.50f, 1.00f);
-	colors[ImGuiCol_WindowBg] = ImVec4(0.07f, 0.07f, 0.09f, 0.98f); // Very dark purple-black
-	colors[ImGuiCol_ChildBg] = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
-	colors[ImGuiCol_PopupBg] = ImVec4(0.08f, 0.08f, 0.10f, 0.94f);
-	colors[ImGuiCol_Border] = ImVec4(0.43f, 0.43f, 0.50f, 0.50f);
-	colors[ImGuiCol_BorderShadow] = ImVec4(0.00f, 0.00f, 0.00f, 0.00f);
-	colors[ImGuiCol_FrameBg] = ImVec4(0.20f, 0.12f, 0.28f, 0.54f); // Subtle purple
-	colors[ImGuiCol_FrameBgHovered] = ImVec4(0.39f, 0.19f, 0.61f, 0.40f);
-	colors[ImGuiCol_FrameBgActive] = ImVec4(0.39f, 0.19f, 0.61f, 0.67f);
-	colors[ImGuiCol_TitleBg] = ImVec4(0.04f, 0.04f, 0.04f, 1.00f);
-	colors[ImGuiCol_TitleBgActive] = ImVec4(0.25f, 0.15f, 0.35f, 1.00f);
-	colors[ImGuiCol_TitleBgCollapsed] = ImVec4(0.00f, 0.00f, 0.00f, 0.51f);
-	colors[ImGuiCol_MenuBarBg] = ImVec4(0.12f, 0.08f, 0.18f, 1.00f);
-	colors[ImGuiCol_ScrollbarBg] = ImVec4(0.02f, 0.02f, 0.02f, 0.53f);
-	colors[ImGuiCol_ScrollbarGrab] = ImVec4(0.31f, 0.31f, 0.31f, 1.00f);
-	colors[ImGuiCol_ScrollbarGrabHovered] = ImVec4(0.41f, 0.41f, 0.41f, 1.00f);
-	colors[ImGuiCol_ScrollbarGrabActive] = ImVec4(0.51f, 0.51f, 0.51f, 1.00f);
-	colors[ImGuiCol_CheckMark] = ImVec4(0.61f, 0.31f, 0.91f, 1.00f);
-	colors[ImGuiCol_SliderGrab] = ImVec4(0.61f, 0.31f, 0.91f, 1.00f);
-	colors[ImGuiCol_SliderGrabActive] = ImVec4(0.71f, 0.41f, 1.00f, 1.00f);
-	colors[ImGuiCol_Button] = ImVec4(0.25f, 0.15f, 0.35f, 1.00f);
-	colors[ImGuiCol_ButtonHovered] = ImVec4(0.47f, 0.23f, 0.71f, 1.00f);
-	colors[ImGuiCol_ButtonActive] = ImVec4(0.57f, 0.33f, 0.81f, 1.00f);
-	colors[ImGuiCol_Header] = ImVec4(0.20f, 0.12f, 0.28f, 0.55f);
-	colors[ImGuiCol_HeaderHovered] = ImVec4(0.39f, 0.19f, 0.61f, 0.80f);
-	colors[ImGuiCol_HeaderActive] = ImVec4(0.47f, 0.23f, 0.71f, 1.00f);
-	colors[ImGuiCol_Separator] = ImVec4(1.0f, 1.0f, 1.0f, 0.1f);
-	colors[ImGuiCol_SeparatorHovered] = ImVec4(0.39f, 0.19f, 0.61f, 0.78f);
-	colors[ImGuiCol_SeparatorActive] = ImVec4(0.47f, 0.23f, 0.71f, 1.00f);
-	colors[ImGuiCol_ResizeGrip] = ImVec4(0.26f, 0.59f, 0.98f, 0.25f);
-}
-
-void Application::SetupModernNodeTheme()
-{
-	auto& style = ImNodes::GetStyle();
-	auto& colors = style.Colors;
-
-	// Sync with ImGui Purple Theme
-	colors[ImNodesCol_TitleBar] = ImGui::GetColorU32(ImVec4(0.20f, 0.12f, 0.28f, 1.00f));
-	colors[ImNodesCol_TitleBarHovered] = ImGui::GetColorU32(ImVec4(0.39f, 0.19f, 0.61f, 1.00f));
-	colors[ImNodesCol_TitleBarSelected] = ImGui::GetColorU32(ImVec4(0.47f, 0.23f, 0.71f, 1.00f));
-	colors[ImNodesCol_NodeBackground] = ImGui::GetColorU32(ImVec4(0.11f, 0.11f, 0.15f, 0.98f));
-	colors[ImNodesCol_NodeBackgroundHovered] = ImGui::GetColorU32(ImVec4(0.11f, 0.11f, 0.15f, 1.00f));
-	colors[ImNodesCol_NodeBackgroundSelected] = ImGui::GetColorU32(ImVec4(0.15f, 0.15f, 0.20f, 1.00f));
-	colors[ImNodesCol_GridBackground] = ImGui::GetColorU32(ImVec4(0.05f, 0.05f, 0.08f, 1.00f));
-	colors[ImNodesCol_GridLine] = ImGui::GetColorU32(ImVec4(0.20f, 0.20f, 0.25f, 0.15f));
-	colors[ImNodesCol_Link] = ImGui::GetColorU32(ImVec4(0.47f, 0.23f, 0.71f, 1.00f));
-	colors[ImNodesCol_LinkHovered] = ImGui::GetColorU32(ImVec4(0.57f, 0.33f, 0.81f, 1.00f));
-	colors[ImNodesCol_LinkSelected] = ImGui::GetColorU32(ImVec4(0.67f, 0.43f, 0.91f, 1.00f));
-	colors[ImNodesCol_Pin] = ImGui::GetColorU32(ImVec4(0.39f, 0.19f, 0.61f, 1.00f));
-	colors[ImNodesCol_PinHovered] = ImGui::GetColorU32(ImVec4(0.47f, 0.23f, 0.71f, 1.00f));
-	colors[ImNodesCol_BoxSelector] = ImGui::GetColorU32(ImVec4(0.47f, 0.23f, 0.71f, 0.25f));
-	colors[ImNodesCol_BoxSelectorOutline] = ImGui::GetColorU32(ImVec4(0.47f, 0.23f, 0.71f, 0.75f));
-}
-
 void Application::Shutdown()
 {
 	// Background world generation stops while GL is still alive
 	ChunkWorld::Get().End(sceneManager);
+	// So do models still loading: their threads wait for this one, and the program would never end
+	ServiceLocator::GetAssetManager()->WaitForAll();
 
 	if (viewportFBO) glDeleteFramebuffers(1, &viewportFBO);
 	if (viewportTexture) glDeleteTextures(1, &viewportTexture);
@@ -1428,6 +1451,7 @@ void Application::Shutdown()
 	if (refractionTexture) glDeleteTextures(1, &refractionTexture);
 
 
+	renderScale.Shutdown();
 	viewportSky.Shutdown();
 	reflectionSky.Shutdown();
 	planarReflection.Shutdown();
@@ -1562,7 +1586,6 @@ void Application::StartPlayMode()
 
 	// Keep cursor enabled by default so the user can interact with the scene/editor.
 	// (They can lock/unlock it by pressing ESC or switching to the Game tab if a player exists).
-	glfwSetInputMode(mainWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
 	mainWindow.setCursorEnabled(true);
 }
 
@@ -1573,9 +1596,18 @@ void Application::StopPlayMode()
 	lastActiveViewportTab = -1; // Reset tab tracking
 	volumetricFog.InvalidateHistory(); taa.Invalidate(); planarReflection.InvalidateHistory(); postProcess.Invalidate(); prevSceneColor = 0;
 
-	// Restore all object transforms to their pre-play state
+	// What scripts spawned (streamed terrain chunks, world chunks...) goes with Play mode, what they
+	// destroyed comes back
+	ScriptEngine::GetInstance().CleanupPlaySpawns(sceneManager);
+	TerrainChunks::Get().CancelAll();
+	ChunkWorld::Get().End(sceneManager);
+
+	// Restore all object transforms to their pre-play state (those still there: some may have been
+	// deleted by hand meanwhile)
+	const std::unordered_set<GameObject*> present(sceneManager.GetObjects().begin(), sceneManager.GetObjects().end());
 	for (auto& [obj, backup] : transformBackups)
 	{
+		if (!present.count(obj)) continue;
 		obj->GetTransform().SetPosition(backup.position);
 		obj->GetTransform().SetRotation(backup.rotation);
 		obj->GetTransform().SetScale(backup.scale);
@@ -1587,11 +1619,6 @@ void Application::StopPlayMode()
 		}
 	}
 	transformBackups.clear();
-
-	// What scripts spawned (streamed terrain chunks, world chunks...) goes with Play mode
-	ScriptEngine::GetInstance().CleanupPlaySpawns(sceneManager);
-	TerrainChunks::Get().CancelAll();
-	ChunkWorld::Get().End(sceneManager);
 
 	// Scripts and audio stop running: saving a script in edit mode must not start it
 	for (auto* obj : sceneManager.GetObjects())
@@ -1608,6 +1635,5 @@ void Application::StopPlayMode()
 	PhysicsSystem::GetInstance().ClearContacts();
 
 	// Restore cursor for editor interaction
-	glfwSetInputMode(mainWindow.getWindow(), GLFW_CURSOR, GLFW_CURSOR_NORMAL);
 	mainWindow.setCursorEnabled(true);
 }

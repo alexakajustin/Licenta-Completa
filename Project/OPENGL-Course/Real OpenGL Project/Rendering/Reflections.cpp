@@ -5,6 +5,8 @@
 #include <algorithm>
 
 GLuint Reflections::target = 0;
+GLuint Reflections::cleared = 0;
+bool Reflections::used = false;
 
 void Reflections::Init()
 {
@@ -51,9 +53,17 @@ void Reflections::BeginFrame(GLuint viewportFBO, int width, int height, bool ena
 		glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)oldFbo);
 		attachedFBO = viewportFBO;
 	}
-	const float none[4] = { 0.0f, 0.0f, 0.0f, -1.0f };
-	glClearTexImage(textures[0], 0, GL_RGBA, GL_FLOAT, none);
+	cleared = textures[0];
+	used = false;
 	target = viewportFBO;
+}
+
+void Reflections::Use()
+{
+	if (used || !cleared) return;
+	const float none[4] = { 0.0f, 0.0f, 0.0f, -1.0f };
+	glClearTexImage(cleared, 0, GL_RGBA, GL_FLOAT, none);
+	used = true;
 }
 
 void Reflections::Render(GLuint viewportFBO, GLuint depthTexture, int width, int height,
@@ -62,7 +72,7 @@ void Reflections::Render(GLuint viewportFBO, GLuint depthTexture, int width, int
 	const std::function<void()>& renderQuad)
 {
 	target = 0; // The scene is drawn: no more deferred reflections this frame
-	if (!frameActive || width != texWidth || height != texHeight) return;
+	if (!frameActive || !used || width != texWidth || height != texHeight) return;
 
 	GLint oldFbo = 0, oldViewport[4], oldActive = 0, oldSrc = 0, oldDst = 0;
 	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &oldFbo);

@@ -23,4 +23,8 @@ namespace GpuDispatch
 	// Main thread: runs everything workers are waiting for (once per frame, and while waiting
 	// for workers). Returns how many jobs ran.
 	int Drain();
+
+	// Main thread, waiting for workers: returns as soon as one of them needs it, or after this long.
+	// (Not a sleep in a loop: Windows makes 15 ms of the shortest one, for every piece of work.)
+	void WaitForWork(int maxMilliseconds);
 }

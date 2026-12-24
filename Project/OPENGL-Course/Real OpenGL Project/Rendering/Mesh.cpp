@@ -20,10 +20,8 @@ void Mesh::CreateMesh(GLfloat* vertices, unsigned int* indices, unsigned int num
 	
 	indexCount = numberOfIndices;
 
-	// generate the vertex array object (LAYOUT/METADATA FOR THE VBO)
-	glGenVertexArrays(1, &VAO);
-	// any opengl functions that involve VAOS are now using that id
-	glBindVertexArray(VAO); 
+	// (no vertex array bound: the index buffer would replace that one's)
+	glBindVertexArray(0);
 
 	// generate the index buffer object and bind it
 	glGenBuffers(1, &IBO);
@@ -37,6 +35,36 @@ void Mesh::CreateMesh(GLfloat* vertices, unsigned int* indices, unsigned int num
 	// static = never changing vertices data
 	glBufferData(GL_ARRAY_BUFFER, sizeof(vertices[0]) * numberOfVertices, vertices, GL_STATIC_DRAW); 
 
+	SetupVertexArray();
+}
+
+void Mesh::CreateMeshFromBuffer(GLuint source, size_t verticesOffset, size_t indicesOffset, unsigned int numberOfVertices, unsigned int numberOfIndices)
+{
+	if (!GpuDispatch::OnMainThread()) { GpuDispatch::Run([&] { CreateMeshFromBuffer(source, verticesOffset, indicesOffset, numberOfVertices, numberOfIndices); }); return; }
+	ClearMesh();
+
+	indexCount = numberOfIndices;
+
+	const GLsizeiptr vertexBytes = (GLsizeiptr)(sizeof(GLfloat) * numberOfVertices), indexBytes = (GLsizeiptr)(sizeof(unsigned int) * numberOfIndices);
+	glCreateBuffers(1, &VBO);
+	glNamedBufferStorage(VBO, vertexBytes, nullptr, 0);
+	glCopyNamedBufferSubData(source, VBO, (GLintptr)verticesOffset, 0, vertexBytes);
+	glCreateBuffers(1, &IBO);
+	glNamedBufferStorage(IBO, indexBytes, nullptr, 0);
+	glCopyNamedBufferSubData(source, IBO, (GLintptr)indicesOffset, 0, indexBytes);
+
+	SetupVertexArray();
+}
+
+void Mesh::SetupVertexArray()
+{
+	// generate the vertex array object (LAYOUT/METADATA FOR THE VBO)
+	glGenVertexArrays(1, &VAO);
+	// any opengl functions that involve VAOS are now using that id
+	glBindVertexArray(VAO); 
+	glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, IBO);
+	glBindBuffer(GL_ARRAY_BUFFER, VBO);
+
 	// function that tells the GPU how to interpret vertex data stored in a vertex buffer object (VBO)
 	// glVertexAttribPointer parameters:
 	// index -> shader attribute location (layout(location = X)) by default 0
@@ -46,25 +74,25 @@ void Mesh::CreateMesh(GLfloat* vertices, unsigned int* indices, unsigned int num
 	// stride -> byte offset between consecutive vertices (total size of one vertex in bytes)
 	// pointer -> byte offset of the first component of this attribute within the vertex
 	// Layout: pos(3) + uv(2) + normal(3) + tangent(3) + bitangent(3) = 14 floats per vertex
-	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(vertices[0]) * 14, 0);
+	glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(GLfloat) * 14, 0);
 
 	// ts just tells the gpu how you lay out data at location index 0
 	glEnableVertexAttribArray(0); 
 
 	// texture coordinates (uv coordinates)
-	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(vertices[0]) * 14, (void*)(sizeof(vertices[0]) * 3));
+	glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(GLfloat) * 14, (void*)(sizeof(GLfloat) * 3));
 	glEnableVertexAttribArray(1);
 
 	// normal coords
-	glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(vertices[0]) * 14, (void*)(sizeof(vertices[0]) * 5));
+	glVertexAttribPointer(2, 3, GL_FLOAT, GL_FALSE, sizeof(GLfloat) * 14, (void*)(sizeof(GLfloat) * 5));
 	glEnableVertexAttribArray(2);
 
 	// tangent
-	glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(vertices[0]) * 14, (void*)(sizeof(vertices[0]) * 8));
+	glVertexAttribPointer(3, 3, GL_FLOAT, GL_FALSE, sizeof(GLfloat) * 14, (void*)(sizeof(GLfloat) * 8));
 	glEnableVertexAttribArray(3);
 
 	// bitangent
-	glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, sizeof(vertices[0]) * 14, (void*)(sizeof(vertices[0]) * 11));
+	glVertexAttribPointer(4, 3, GL_FLOAT, GL_FALSE, sizeof(GLfloat) * 14, (void*)(sizeof(GLfloat) * 11));
 	glEnableVertexAttribArray(4);
 
 	// unbinds — ORDER MATTERS!

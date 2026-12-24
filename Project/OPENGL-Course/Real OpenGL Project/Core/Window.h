@@ -32,12 +32,13 @@ public:
 	GLfloat getYScrollChange();
 	bool* getMouseButtons() { return mouseButtons; }
 	bool isCursorEnabled() { return cursorEnabled; }
-	void setCursorEnabled(bool enabled) { cursorEnabled = enabled; }
+	void setCursorEnabled(bool enabled);	// Off: hidden and held, the mouse looks around
+	void setEscapeBlocked(bool blocked) { escapeBlocked = blocked; }	// Esc means something else now (a popup, a text field)
 
 
 	void swapBuffers() { glfwSwapBuffers(mainWindow); }
 private:
-	GLFWwindow* mainWindow;
+	GLFWwindow* mainWindow = nullptr;
 
 	GLint width, height;
 	GLint bufferWidth, bufferHeight;
@@ -47,6 +48,7 @@ private:
 	GLfloat lastX = 0.0f, lastY = 0.0f;
 	GLfloat xChange = 0.0f, yChange = 0.0f, yScrollChange = 0.0f;
 	bool mouseFirstMoved = true;
+	bool escapeBlocked = false;
 	bool cursorEnabled = true; // ESC toggles this for ImGui interaction
 
 	// glfw callback needs the method to be static

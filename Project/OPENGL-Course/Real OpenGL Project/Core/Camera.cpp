@@ -52,11 +52,11 @@ void Camera::keyControl(bool* keys, GLfloat deltaTime)
 	{
 		position += right * velocity;
 	}
-	if (keys[GLFW_KEY_SPACE])
+	if (keys[GLFW_KEY_SPACE] || keys[GLFW_KEY_E])
 	{
 		position += up * velocity;
 	}
-	if (keys[GLFW_KEY_LEFT_CONTROL])
+	if (keys[GLFW_KEY_LEFT_CONTROL] || keys[GLFW_KEY_Q])
 	{
 		position -= up * velocity;
 	}
@@ -124,6 +124,35 @@ void Camera::update()
 	up = glm::normalize(glm::cross(right, front));
 }
 
+void Camera::Frame(glm::vec3 target, float distance)
+{
+	pivotDistance = distance;
+	position = target - front * distance;
+}
+
+void Camera::Orbit(GLfloat xChange, GLfloat yChange)
+{
+	const glm::vec3 pivot = position + front * pivotDistance;
+	mouseControl(xChange, yChange);
+	position = pivot - front * pivotDistance;
+}
+
+void Camera::Pan(GLfloat xChange, GLfloat yChange, float viewportHeight)
+{
+	// What is at the pivot stays under the mouse (60 degrees of view)
+	const float perPixel = 2.0f * pivotDistance * 0.57735f / (viewportHeight > 1.0f ? viewportHeight : 1.0f);
+	position -= (right * xChange + up * yChange) * perPixel;
+}
+
+void Camera::Dolly(GLfloat steps)
+{
+	// An eighth of the way each, but never stuck in front of the pivot: it moves ahead
+	const float step = pivotDistance * 0.125f * steps;
+	position += front * step;
+	pivotDistance = pivotDistance - step < 1.0f ? 1.0f : pivotDistance - step;
+	if (pivotDistance <= 1.0f) pivotDistance = 2.0f;
+}
+
 void Camera::SetPositionAndLookAt(glm::vec3 targetPos, float distance)
 {
 	// Use a fixed "Unity-like" top-down diagonal angle (Yaw: -45, Pitch: -30)
@@ -135,6 +164,7 @@ void Camera::SetPositionAndLookAt(glm::vec3 targetPos, float distance)
 
 	// Position the camera 'distance' units away along the new 'front' vector
 	position = targetPos - front * distance;
+	pivotDistance = distance;
 
 	update(); // Final refresh
 }

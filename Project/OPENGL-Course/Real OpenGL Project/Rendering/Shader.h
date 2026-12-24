@@ -6,6 +6,7 @@
 #include <fstream>
 #include <vector>
 #include <map>
+#include <set>
 
 #include <GL/glew.h>
 
@@ -38,6 +39,9 @@ public:
 		std::string name;
 		UniformType type;
 		GLint location;
+		// Its value in the freshly linked program
+		GLfloat initial[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+		GLint initialInt = 0;
 	};
 
 	Shader();
@@ -49,6 +53,18 @@ public:
 	void CreateFromFiles(const char* vertexLocation, const char* geometryLocation, const char* fragmentLocation);
 	void CreateFromFiles(const char* vertexLocation, const char* tcsLocation, const char* tesLocation, const char* fragmentLocation);
 	void CreateComputeShader(const char* computePath);
+
+	// The program of these files, one for every material that uses them (materials do not own their
+	// shader). Compiled on first use and, after CheckSharedSources, again if a file has changed
+	static Shader* GetShared(const std::string& vertexLocation, const std::string& fragmentLocation,
+		const std::string& tcsLocation = "", const std::string& tesLocation = "");
+	// The next GetShared of each program compares its sources with the ones it was compiled from
+	static void CheckSharedSources();
+
+	// Uniforms some material gave a value of its own: the program holds the last one bound, which
+	// is nothing to go by for a material that does not have them
+	void NoteMaterialUniform(const std::string& name) { materialUniforms.insert(name); }
+	bool IsMaterialUniform(const std::string& name) const { return materialUniforms.count(name) != 0; }
 
 	void Validate();
 
@@ -120,6 +136,7 @@ private:
 	bool hasTessellation = false;
 
 	std::map<std::string, UniformProperty> uniformProperties;
+	std::set<std::string> materialUniforms;
 	void DiscoverUniforms();
 	int pointLightCount;
 	int spotLightCount;

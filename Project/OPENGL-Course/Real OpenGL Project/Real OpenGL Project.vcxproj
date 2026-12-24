@@ -142,6 +142,10 @@
       <AdditionalLibraryDirectories>$(ProjectDir)External Libs\GLFW\lib-vc2022;$(ProjectDir)External Libs\GLEW\lib\Release\x64;$(ProjectDir)External Libs\ASSIMP\lib;$(ProjectDir)External Libs\joltphysics\Build\VS2026_CL\Debug;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalDependencies>opengl32.lib;glfw3.lib;glew32.lib;assimp-vc142-mt.lib;Jolt.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <PostBuildEvent>
+      <Command>xcopy /y /d /q "$(ProjectDir)*.dll" "$(OutDir)"</Command>
+      <Message>The libraries beside the program, so it starts by itself too</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
@@ -165,6 +169,10 @@
       <AdditionalLibraryDirectories>$(ProjectDir)External Libs\GLFW\lib-vc2022;$(ProjectDir)External Libs\GLEW\lib\Release\x64;$(ProjectDir)External Libs\ASSIMP\lib;$(ProjectDir)External Libs\joltphysics\Build\VS2026_CL\Release;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalDependencies>opengl32.lib;glfw3.lib;glew32.lib;assimp-vc142-mt.lib;Jolt.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <PostBuildEvent>
+      <Command>xcopy /y /d /q "$(ProjectDir)*.dll" "$(OutDir)"</Command>
+      <Message>The libraries beside the program, so it starts by itself too</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Check Unit Test|x64'">
     <ClCompile>
@@ -200,6 +208,10 @@
     <ClCompile Include="Rendering\Reflections.cpp" />
     <ClCompile Include="Rendering\AmbientOcclusion.cpp" />
     <ClCompile Include="Rendering\PlanarReflection.cpp" />
+    <ClCompile Include="Rendering\WaterMirrorLevel.cpp" />
+    <ClCompile Include="Rendering\TextureCache.cpp" />
+    <ClCompile Include="Rendering\StagingBuffer.cpp" />
+    <ClCompile Include="Core\ParallelLoad.cpp" />
     <ClCompile Include="Rendering\SkyPass.cpp" />
     <ClCompile Include="Rendering\CloudVolume.cpp" />
     <ClCompile Include="Rendering\PostProcess.cpp" />
@@ -232,7 +244,15 @@
     <ClCompile Include="Procedural\InteriorGenNode.cpp" />
     <ClCompile Include="Lighting\Light.cpp" />
     <ClCompile Include="Lighting\LightObject.cpp" />
+    <ClCompile Include="Tests\EditorTests.cpp" />
     <ClCompile Include="Editor\EditorUI.cpp" />
+    <ClCompile Include="Rendering\RenderScale.cpp" />
+    <ClCompile Include="Rendering\GraphicsPresets.cpp" />
+    <ClCompile Include="Core\CrashReport.cpp" />
+    <ClCompile Include="Core\FramePacer.cpp" />
+    <ClCompile Include="Editor\EditorLog.cpp" />
+    <ClCompile Include="Editor\EditorTheme.cpp" />
+    <ClCompile Include="Editor\EditorSession.cpp" />
     <ClCompile Include="Core\InputHandler.cpp" />
     <ClCompile Include="main.cpp" />
     <ClCompile Include="Rendering\Material.cpp" />
@@ -304,6 +324,8 @@
     <ClCompile Include="Tests\ScriptEditorTests.cpp" />
     <ClCompile Include="Tests\ChunkWorldTests.cpp" />
     <ClCompile Include="Tests\RiverChannelTests.cpp" />
+    <ClCompile Include="Tests\WaterMirrorTests.cpp" />
+    <ClCompile Include="Tests\AssetLoadingTests.cpp" />
     <ClCompile Include="Tests\WorldRiversTests.cpp" />
     <ClCompile Include="Tests\LandscapeTests.cpp" />
     <ClCompile Include="Tests\PhysicsAudioTests.cpp" />
@@ -1098,10 +1120,22 @@
     <ClInclude Include="Rendering\Reflections.h" />
     <ClInclude Include="Rendering\AmbientOcclusion.h" />
     <ClInclude Include="Rendering\PlanarReflection.h" />
+    <ClInclude Include="Rendering\WaterMirrorLevel.h" />
+    <ClInclude Include="Rendering\TextureCache.h" />
+    <ClInclude Include="Rendering\StagingBuffer.h" />
+    <ClInclude Include="Rendering\MeshUpload.h" />
+    <ClInclude Include="Core\ParallelLoad.h" />
     <ClInclude Include="Rendering\SkyPass.h" />
     <ClInclude Include="Rendering\CloudVolume.h" />
     <ClInclude Include="Rendering\PostProcess.h" />
     <ClInclude Include="Editor\EditorUI.h" />
+    <ClInclude Include="Rendering\RenderScale.h" />
+    <ClInclude Include="Rendering\GraphicsPresets.h" />
+    <ClInclude Include="Core\CrashReport.h" />
+    <ClInclude Include="Core\FramePacer.h" />
+    <ClInclude Include="Editor\EditorLog.h" />
+    <ClInclude Include="Editor\EditorTheme.h" />
+    <ClInclude Include="Editor\EditorSession.h" />
     <ClInclude Include="Core\Frustum.h" />
     <ClInclude Include="Scene\GameObject.h" />
     <ClInclude Include="Editor\GenerationPipelineUI.h" />

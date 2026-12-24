@@ -1,8 +1,8 @@
 #include "Rendering/Material.h"
 #include <fstream>
 #include <sstream>
+#include <algorithm>
 #include <map>
-#include <mutex>
 #include <glm/gtc/type_ptr.hpp>
 #include "Rendering/Renderer.h" // To access default shaders if needed
 
@@ -143,7 +143,7 @@ void Material::Bind(GLuint overrideProgram)
 	// Bind texture parameters to high texture units (10+)
 	int texUnit = 10;
 	for (auto const& [name, tex] : textures) {
-		if (!tex) continue;
+		if (!tex || tex->GetTextureID() == 0) continue; // (0: its file could not be read)
 		GLint loc = GetLoc(name);
 		if (loc != -1) {
 			glActiveTexture(GL_TEXTURE0 + texUnit);
@@ -217,29 +217,9 @@ Material* Material::LoadFromFile(const std::string& path)
 
 	if (!vPath.empty() && !fPath.empty())
 	{
-		// One program per shader pair, shared by every material loaded with it (materials don't
-		// own their shader): a streamed chunk's river and lake no longer compile theirs again
-		// (a main-thread stall each, and a program never freed)
-		// (not locked while compiling: a worker's compile waits for the main thread)
-		static std::mutex cacheMutex;
-		static std::map<std::pair<std::string, std::string>, Shader*> cache;
-		const std::pair<std::string, std::string> key{ vPath, fPath };
-		Shader* s = nullptr;
-		{
-			std::lock_guard<std::mutex> lock(cacheMutex);
-			auto it = cache.find(key);
-			if (it != cache.end() && it->second->GetShaderID() != 0) s = it->second;
-		}
-		if (!s) {
-			s = new Shader();
-			s->CreateFromFiles(vPath.c_str(), fPath.c_str());
-			if (s->GetShaderID() != 0) {
-				std::lock_guard<std::mutex> lock(cacheMutex);
-				Shader*& cached = cache[key];
-				if (!cached || cached->GetShaderID() == 0) cached = s;
-			}
-		}
-		mat->SetShader(s);
+		// Shared by every material with these files: a streamed chunk's river and lake no longer
+		// compile theirs again (a main-thread stall each, and a program never freed)
+		mat->SetShader(Shader::GetShared(vPath, fPath));
 	}
 
 	mat->SetPath(path);
@@ -275,7 +255,17 @@ void Material::InitializeDefaultsFromShader()
 {
 	if (!shader || shader->GetShaderID() == 0) return;
 
+	// What this material has is a material's own, also for the others that share the program. What
+	// it lacks takes the program's current value, unless another material put it there: then the
+	// value the shader starts with
+	auto note = [&](const auto& values) { for (auto const& [name, value] : values) shader->NoteMaterialUniform(name); };
+	note(floats); note(ints); note(vec2s); note(vec3s); note(vec4s);
+
 	GLuint program = shader->GetShaderID();
+	auto readFloats = [&](const Shader::UniformProperty& prop, int count, float* out) {
+		if (shader->IsMaterialUniform(prop.name)) std::copy(prop.initial, prop.initial + count, out);
+		else glGetUniformfv(program, prop.location, out);
+	};
 	GLint currentProgram;
 	glGetIntegerv(GL_CURRENT_PROGRAM, &currentProgram);
 	glUseProgram(program);
@@ -284,35 +274,35 @@ void Material::InitializeDefaultsFromShader()
 		if (prop.type == Shader::UniformType::Float) {
 			if (floats.find(name) == floats.end()) {
 				float val;
-				glGetUniformfv(program, prop.location, &val);
+				readFloats(prop, 1, &val);
 				floats[name] = val;
 			}
 		}
 		else if (prop.type == Shader::UniformType::Int) {
 			if (ints.find(name) == ints.end()) {
-				int val;
-				glGetUniformiv(program, prop.location, &val);
+				int val = prop.initialInt;
+				if (!shader->IsMaterialUniform(name)) glGetUniformiv(program, prop.location, &val);
 				ints[name] = val;
 			}
 		}
 		else if (prop.type == Shader::UniformType::Vec2) {
 			if (vec2s.find(name) == vec2s.end()) {
 				glm::vec2 val;
-				glGetUniformfv(program, prop.location, glm::value_ptr(val));
+				readFloats(prop, 2, glm::value_ptr(val));
 				vec2s[name] = val;
 			}
 		}
 		else if (prop.type == Shader::UniformType::Vec3) {
 			if (vec3s.find(name) == vec3s.end()) {
 				glm::vec3 val;
-				glGetUniformfv(program, prop.location, glm::value_ptr(val));
+				readFloats(prop, 3, glm::value_ptr(val));
 				vec3s[name] = val;
 			}
 		}
 		else if (prop.type == Shader::UniformType::Vec4) {
 			if (vec4s.find(name) == vec4s.end()) {
 				glm::vec4 val;
-				glGetUniformfv(program, prop.location, glm::value_ptr(val));
+				readFloats(prop, 4, glm::value_ptr(val));
 				vec4s[name] = val;
 			}
 		}

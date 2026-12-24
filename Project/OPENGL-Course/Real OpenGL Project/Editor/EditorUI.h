@@ -1,6 +1,10 @@
 #pragma once
 
+#include <functional>
 #include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 #include <glm/glm.hpp>
 #include <GL/glew.h>
 
@@ -19,6 +23,8 @@ class GameObject;
 class LightObject;
 class NodeGraph;
 class InputHandler;
+class EditorSession;
+enum class LightType;
 
 class EditorUI
 {
@@ -29,11 +35,8 @@ public:
 	// Draw all editor panels (hierarchy + inspector)
 	void Render(SceneManager& scene, const glm::mat4& projection, const glm::mat4& view, const glm::vec3& cameraPos, GLuint sceneTextureID, Camera* camera = nullptr, const InputHandler* inputHandler = nullptr, GLuint gameTextureID = 0, bool isPlaying = false);
 
-	// Viewport metadata update (to eliminate 1-frame lag)
-	void UpdateViewportMetadata();
-
 	// Scene file actions (signaled from menu bar, handled by Application)
-	enum class SceneAction { None, New, Save, Load };
+	enum class SceneAction { None, New, Open, Save, SaveAs, Load }; // Open: asks which
 	SceneAction GetPendingSceneAction() const { return pendingSceneAction; }
 	const std::string& GetPendingScenePath() const { return pendingScenePath; }
 	void ClearPendingSceneAction() { pendingSceneAction = SceneAction::None; pendingScenePath.clear(); }
@@ -47,9 +50,18 @@ public:
 	void RenderMainMenuBar(SceneManager& scene, NodeGraph& nodeGraph, Camera* camera = nullptr, bool isPlaying = false);
 
 private:
-	void RenderHierarchy(SceneManager& scene, int bufferHeight, Camera* camera = nullptr);
-	void RenderHierarchyRecursive(SceneManager& scene, GameObject* obj, int index, Camera* camera, bool focusSelection = false, int targetIndex = -1);
-	void RenderInspector(SceneManager& scene, int bufferWidth, int bufferHeight);
+	void RenderHierarchy(SceneManager& scene, Camera* camera = nullptr);
+	void HierarchyRow(SceneManager& scene, int index, Camera* camera, const std::unordered_map<GameObject*, int>& indices, GameObject* reveal);
+	void RenderInspector(SceneManager& scene);
+	void Shortcuts(SceneManager& scene, Camera* camera, bool isPlaying);
+	void DeleteSelection(SceneManager& scene);
+	void ToggleVisible(SceneManager& scene, const std::vector<int>& indices);
+	void FocusSelection(SceneManager& scene, Camera* camera);
+	glm::vec3 SpawnPoint(Camera* camera);
+	void CreateLight(SceneManager& scene, LightType type, const glm::vec3& at);
+	void CreateMenu(SceneManager& scene, Camera* camera);
+	static void OpenDocument(const char* name);
+	void PerformanceSection(GraphicsSettings& g);
 	void RenderViewport(SceneManager& scene, const glm::mat4& projection, const glm::mat4& view, const glm::vec3& cameraPos, GLuint textureID, Camera* camera = nullptr, const InputHandler* inputHandler = nullptr, GLuint gameTextureID = 0, bool isPlaying = false);
 
 	// Helper: Unity-style Vector3 input 
@@ -65,40 +77,26 @@ public:
 		bool isInspectorOpen = true;
 		bool isAssetBrowserOpen = true;
 		bool isNodeEditorOpen = true;
-		bool isDebugOverlayOpen = true;
-		bool isNodeBuilderOpen = false; // Node Builder panel (off by default)
-		bool isGraphicsSettingsOpen = false; // Graphics settings panel (off by default)
-		bool isScriptEditorOpen = false; // Lua Script Editor panel (off by default)
+		bool isDebugOverlayOpen = false; // Profiler
+		bool isConsoleOpen = true;
+		bool isNodeBuilderOpen = false;
+		bool isGraphicsSettingsOpen = false;
+		bool isScriptEditorOpen = false;
+		bool isScriptEditorFocused = false; // It has its own undo and save
+		bool viewportOnly = false; // F11
+		bool focusNodeEditor = false; // Once: its tab comes to the front
 		int activeViewportTab = 0; // 0 = Scene, 1 = Game
 		int pendingTabSwitch = -1; // -1 = no switch; 0/1 = one-shot switch to Scene/Game
-		bool forceLayout = false;
+		bool forceLayout = false; // The default arrangement again
 
-		// Constraints
-		const float minPanelWidth = 100.0f;
-		const float minPanelHeight = 50.0f;
-
-		// Dynamic layout memory to persist manual user resizing OS window changes
-		float leftWidth = 260.0f;
-		float rightWidth = 450.0f;
-		float leftHeightRatio = 0.4f; // Hierarchy 40%, Inspector 60%
-		float midHeightRatio = 0.75f; // Scene 75%, Project 25%
-		float rightHeightRatio = 0.75f; // Node Editor 75%, CPU Debug 25%
-
-		bool skipLayoutSave = false;
-		int activeSplitterID = -1; // -1: none, 0: Left, 1: Right, 2: HorizLeft, 3: HorizMid
-		int maximizedWindowID = -1; // -1: none, 0: Hierarchy, 1: Scene, 2: Inspector, 3: Project, 4: Node Editor, 5: Debug
-
-		// Check if title bar was double clicked to maximize/minimize
-		void CheckMaximize(int windowID);
+		// What is remembered between runs (EditorSession)
+		std::vector<std::pair<std::string, bool*>> Panels()
+		{
+			return { { "hierarchy", &isHierarchyOpen }, { "inspector", &isInspectorOpen }, { "project", &isAssetBrowserOpen },
+				{ "nodeEditor", &isNodeEditorOpen }, { "profiler", &isDebugOverlayOpen }, { "console", &isConsoleOpen },
+				{ "nodeBuilder", &isNodeBuilderOpen }, { "graphics", &isGraphicsSettingsOpen }, { "scripts", &isScriptEditorOpen } };
+		}
 	} windowState;
-
-	// Centralized layout logic (Early frame)
-
-
-	void UpdateLayoutLogic();
-
-	// Centralized layout visuals (Late frame)
-	void UpdateLayoutVisual();
 
 	WindowState& GetWindowState() { return windowState; }
 
@@ -109,6 +107,10 @@ public:
 	glm::vec2 GetViewportSize() const { return viewportSize; }
 	bool IsViewportHovered() const { return viewportHovered; }
 
+	void SetSession(EditorSession* s) { session = s; }
+	// World position of what is drawn at a point of the viewport (false: the sky)
+	void SetSurfaceAt(std::function<bool(const glm::vec2&, glm::vec3&)> f) { surfaceAt = std::move(f); }
+
 	// Graphics settings link
 	void SetGraphicsSettings(GraphicsSettings* s) { graphicsSettingsPtr = s; }
 	void RenderGraphicsSettings(class SceneManager* sceneManager = nullptr);
@@ -117,6 +119,15 @@ private:
 	glm::vec2 viewportPos = glm::vec2(0.0f);
 	glm::vec2 viewportSize = glm::vec2(1.0f, 1.0f);
 	bool viewportHovered = false;
+	bool sceneKeys = false;		// Delete, copy, F... mean the scene: one of its panels has the focus
+	EditorSession* session = nullptr;
+	std::function<bool(const glm::vec2&, glm::vec3&)> surfaceAt;
+	char hierarchyFilter[64] = "";
+	int renaming = -1;			// Object whose name is being typed in the hierarchy
+	bool renameFocus = false;
+	char renameText[128] = "";
+	GameObject* lastRevealed = nullptr;
+	bool pendingDelete = false, pendingDuplicate = false;	// From a row's menu
 	GraphicsSettings* graphicsSettingsPtr = nullptr;
 	// Undo for the graphics settings: compared with this when an interaction ends
 	GraphicsSettings settingsBaseline;

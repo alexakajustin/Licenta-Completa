@@ -54,6 +54,7 @@ uniform float waterCaustics;               // Graphics Settings > Water > Causti
 
 uniform sampler2D refractionMap;  // Opaque scene colour (captured before water)
 uniform sampler2D reflectionMap;  // Planar reflection (Rendering/PlanarReflection.h)
+uniform sampler2D reflectionMapBefore; // The one it fades from: made for other water
 uniform sampler2D sceneDepthMap;  // Opaque scene depth (captured before water)
 uniform samplerCube skybox;       // Scene / sky cubemap
 uniform samplerCube cameraProbe;    // Sky + scene around the camera (alpha: scene); see Renderer::UpdateCameraProbe
@@ -72,8 +73,6 @@ uniform sampler2D waterSimFoam;     // Foam carried by the simulated current (wa
 uniform vec3 eyePosition;
 uniform float selectionTint;
 #include "wind.glsl"           // The scene's wind: the lake's ripples drift with it and grow with it
-uniform sampler2D fogReflectionDepth;   // Depth of the planar reflection (mirrored camera)
-uniform int fogReflectionDepthValid;
 
 // One surface model for rivers and lakes, so a river's mouth blends into the lake without a seam
 // (its first version, since rewritten, started from "Where the River Goes" by Paul Malin,
@@ -262,29 +261,43 @@ float FlowingFoamPattern(vec2 p, vec2 dpdx, vec2 dpdy, vec2 velocity, float foot
     return 0.58 + (mix(b, a, w) - 0.58) / sqrt(w * w + (1.0 - w) * (1.0 - w));
 }
 
-// White water: the foam pattern smeared along the current (its bubbles are drawn out into streaks the
-// faster it runs) and carried by it. One pattern turned to the current would have to turn with
-// every bend and swim; taps along the current need no axes at all. 0..1, mean about a half
+// The foam pattern drawn out over 'reach' metres along the current: the texture's anisotropic filter
+// does it, handed a footprint that long (three of them end to end). Taps in a row instead print the
+// pattern several times over. 'fx', 'fy': the pixel's own footprint
+float DrawnOut(vec2 p, float scale, vec2 along, float reach, vec2 fx, vec2 fy)
+{
+    vec2 across = vec2(-along.y, along.x);
+    float own = length(vec2(dot(fx, along), dot(fy, along))), side = length(vec2(dot(fx, across), dot(fy, across)));
+    float third = reach / 3.0;
+    vec2 major = along * sqrt(own * own + third * third) * scale, minor = across * max(side, 1e-4) * scale;
+    vec2 uv = p * scale, o = along * third * scale;
+    return (textureGrad(waterFoamPattern, uv - o, major, minor).r + textureGrad(waterFoamPattern, uv, major, minor).r
+          + textureGrad(waterFoamPattern, uv + o, major, minor).r) / 3.0;
+}
+
+// White water: foam carried by the current and drawn out by it, at three sizes. Ropes of it half a
+// metre apart and metres long, threads between them, and bubbles that keep their shape: one size alone
+// came out as a sheet of equal dashes. Where the water slows down nothing draws it out, it lies there
+// as lace. One pattern turned to the current would have to turn with every bend and swim; this way
+// it needs no axes. 0..1, mean about 0.58
 float WhiteWaterPattern(vec2 p, vec2 dpdx, vec2 dpdy, vec2 velocity, float footprint)
 {
-    const float CYCLE = 0.9;
-    float speed = length(velocity);
-    vec2 along = speed > 0.05 ? velocity / speed : vec2(0.0);
-    float a = fract(time / CYCLE), b = fract(time / CYCLE + 0.5), w = 1.0 - abs(1.0 - 2.0 * a);
-    vec2 pa = p - velocity * CYCLE * (a - 0.5) + CycleOffset(floor(time / CYCLE), 7.0);
-    vec2 pb = p - velocity * CYCLE * (b - 0.5) + CycleOffset(floor(time / CYCLE + 0.5), 53.0);
-    // The taps of the two copies interleave, and start at another place in every pixel: evenly
-    // spaced ones print the pattern several times over
-    float reach = clamp(speed * 0.11, 0.05, 0.34), jitter = Hash21(gl_FragCoord.xy) - 0.5;
-    float sum = 0.0;
-    for (int k = 0; k < 6; k++) {
-        vec2 o = along * reach * ((float(k) + jitter) / 2.5 - 1.0), h = along * reach * 0.2;
-        sum += mix(textureGrad(waterFoamPattern, (pb + o + h) * 0.42, dpdx * 0.42, dpdy * 0.42).r,
-                   textureGrad(waterFoamPattern, (pa + o - h) * 0.42, dpdx * 0.42, dpdy * 0.42).r, w);
+    const float CYCLE = 1.1;
+    float speed = length(velocity), fast = smoothstep(0.4, 2.6, speed);
+    vec2 along = speed > 0.02 ? velocity / speed : vec2(1.0, 0.0);
+    float a = fract(time / CYCLE), w = 1.0 - abs(1.0 - 2.0 * a), sum = 0.0;
+    for (int k = 0; k < 2; k++) {       // Two copies over staggered cycles, as above
+        float at = time / CYCLE + float(k) * 0.5;
+        vec2 q = p - velocity * CYCLE * (fract(at) - 0.5) + CycleOffset(floor(at), 7.0 + 46.0 * float(k));
+        float ropes = DrawnOut(q + ValueNoise(q * 0.7) * 0.6, 0.15, along, 2.4 * fast, dpdx, dpdy);
+        float threads = DrawnOut(q, 0.41, along, 0.7 * fast, dpdx, dpdy);
+        float bubbles = textureGrad(waterFoamPattern, q * 0.93, dpdx * 0.93, dpdy * 0.93).g;
+        // (Drawn out, a pattern averages out: its contrast back)
+        float one = (ropes - 0.58) * mix(1.1, 2.0, fast) + (threads - 0.58) * mix(0.55, 1.2, fast) + (bubbles - 0.58) * mix(0.4, 0.25, fast);
+        sum += one * (k == 0 ? w : 1.0 - w);
     }
-    float fine = mix(textureGrad(waterFoamPattern, pb * 1.3, dpdx * 1.3, dpdy * 1.3).g, textureGrad(waterFoamPattern, pa * 1.3, dpdx * 1.3, dpdy * 1.3).g, w);
-    float pattern = 0.58 + (sum / 6.0 - 0.58) * 2.1 / sqrt(w * w + (1.0 - w) * (1.0 - w)) + (fine - 0.58) * 0.35;
-    return clamp(mix(pattern, 0.58, smoothstep(0.05, 0.25, footprint) * 0.7), 0.0, 1.0);
+    float pattern = 0.58 + sum / sqrt(w * w + (1.0 - w) * (1.0 - w));
+    return clamp(mix(pattern, 0.58, smoothstep(0.05, 0.25, footprint) * 0.6), 0.0, 1.0);
 }
 
 struct WaterSample { vec3 color; float alpha; };
@@ -308,7 +321,9 @@ float Caustics(vec3 bed, float depth, vec3 toSun, vec2 drift, float footprint)
     return max(1.0 + (min(a, b) / mean - 0.75) * waterCaustics * fade * 0.6, 0.3);
 }
 
-WaterSample ShadeWater(vec3 N, float roughness, vec3 reflectionColor, float whiteWater, vec2 foamVelocity, float shoreWaves)
+// 'foamVelocity': the current as it is here; 'foamDrift': the current around here, without the small
+// eddies (what draws white water out: every eddy at a bank wound it into a spiral)
+WaterSample ShadeWater(vec3 N, float roughness, vec3 reflectionColor, float whiteWater, vec2 foamVelocity, vec2 foamDrift, float shoreWaves)
 {
     WaterSample ws;
     vec3 viewDir = normalize(eyePosition - surfacePos);
@@ -332,8 +347,9 @@ WaterSample ShadeWater(vec3 N, float roughness, vec3 reflectionColor, float whit
 
     // --- Beer-Lambert absorption + in-scattering ---
     float absorbScale = (material_waterDepthScale > 0.0 ? material_waterDepthScale : 0.3) / 0.3;
-    // Per metre: water itself takes the red; what a forest's streams carry (peat, leaves) takes the blue
-    vec3 absorption = vec3(0.24, 0.14, 0.20) * absorbScale;
+    // Per metre: water itself takes the red; what a forest's streams carry (peat, leaves) takes the
+    // blue. Together a brownish olive: with the green left over the shallows glowed like paint
+    vec3 absorption = vec3(0.205, 0.165, 0.245) * absorbScale;
     vec3 transmittance = exp(-absorption * refrThickness);
     vec3 shallowCol = material_waterColorShallow.rgb == vec3(0.0) ? vec3(0.038, 0.048, 0.035) : material_waterColorShallow.rgb;
     vec3 deepCol = material_waterColorDeep.rgb == vec3(0.0) ? vec3(0.010, 0.018, 0.014) : material_waterColorDeep.rgb;
@@ -407,10 +423,12 @@ WaterSample ShadeWater(vec3 N, float roughness, vec3 reflectionColor, float whit
             foam = FoamCoverage(mask, pattern, FoamBlur(footprint));
         }
         if (white > 0.0) {
-            // Streaks that close up into a sheet where it is whitest, and come apart downstream
-            float streaks = WhiteWaterPattern(surfacePos.xz, fpx, fpy, foamVelocity, DetailFootprint(pixel));
-            float t = mix(0.98, 0.18, white), soft = mix(0.2, 0.45, FoamBlur(footprint));
-            foam = max(foam, smoothstep(t - soft, t + soft, streaks) * smoothstep(0.0, 0.25, white));
+            // Ropes that close up into a sheet where it is whitest, and come apart downstream. Thick
+            // in their middle and thin at their edges: cut off at a sharp level they looked painted on
+            float streaks = WhiteWaterPattern(surfacePos.xz, fpx, fpy, foamDrift, DetailFootprint(pixel));
+            float t = mix(1.02, 0.16, white), soft = mix(0.3, 0.5, FoamBlur(footprint));
+            float cover = smoothstep(t - soft, t + soft, streaks) * smoothstep(0.0, 0.3, white);
+            foam = max(foam, cover * mix(0.7 + 0.3 * cover, 1.0, white));
             pattern = max(pattern, streaks);
         }
         vec3 foamCol = material_foamColor.rgb == vec3(0.0) ? vec3(1.0) : material_foamColor.rgb;
@@ -420,11 +438,14 @@ WaterSample ShadeWater(vec3 N, float roughness, vec3 reflectionColor, float whit
         vec3 foamN = normalize(vec3(N.x * 3.0, 1.0, N.z * 3.0));
         vec3 foamSun = directionalLight.base.colour * directionalLight.base.diffuseIntensity
                      * (0.3 + 0.7 * max(dot(foamN, sunDir), 0.0)) * max(sunDir.y, 0.0) * cloudSun;
-        vec3 foamLit = foamCol * 0.85 * (ambientLight + foamSun);
+        // (Fresh froth reflects ~0.85 of it on top; between the bubbles, and through a thin film of
+        // them, much less comes back)
+        vec3 foamLit = foamCol * 0.72 * (ambientLight + foamSun);
         // Air beaten into the water whitens the water itself: milky, a little green
         float air = max(mask * 0.3, white * 0.5);
         color = mix(color, foamLit * vec3(0.62, 0.78, 0.76), air);
-        color = mix(color, foamLit * (0.75 + 0.3 * pattern), foam * mix(0.8, 0.95, white));
+        float thick = foam * mix(0.8, 0.95, white);
+        color = mix(color, foamLit * mix(0.55, 1.12, smoothstep(0.25, 0.95, pattern)), thick);
     }
 
     // --- Soft shoreline: the surface fades into the terrain over the first few cm of depth ---
@@ -530,10 +551,12 @@ vec3 FogReflection(vec3 reflected, vec3 start, vec3 dir, float len)
 uniform sampler2D waterSimVelocity;   // Simulated current (m/s, xz) around the camera (water_sim.glsl)
 uniform sampler2D waterSimWave;       // Simulated surface: height, rate
 uniform sampler2D waterRipples;       // Tileable ripple slopes (water_ripple_normal.glsl)
-uniform vec4 waterReflectionPlane;   // Plane the planar reflection was rendered for (n.xyz, d: level
-                                     // for a lake, along the slope for a river)
-uniform int waterReflectionValid;
-uniform mat4 waterReflectionViewProj; // The camera of that render (a little wider than the view)
+// The planar mirrors, this one and the one before it: the level plane each was rendered for (n.xyz, d),
+// its camera (a little wider than the view) and how much it counts (0: none; together below 1 while
+// the mirror fades in)
+uniform vec4 waterMirrorPlane[2];
+uniform mat4 waterMirrorViewProj[2];
+uniform vec2 waterMirrorShare;
 
 // Where xz is in the simulation's window (uv) and how far inside it (0 at its edge, < 0 outside)
 float SimWindow(vec2 xz, out vec2 uv)
@@ -552,6 +575,17 @@ vec2 CurrentAt(vec2 xz, vec2 fallback)
     vec2 v = textureLod(waterSimVelocity, uv, 0.0).xy;
     if (dot(v, v) < 1e-6) return fallback;
     return mix(fallback, v, smoothstep(0.02, 0.1, edge));
+}
+
+// The same without its eddies, over about a metre around
+vec2 CurrentAround(vec2 xz, vec2 fallback)
+{
+    vec2 sum = CurrentAt(xz, fallback) + fallback;
+    for (int k = 0; k < 4; k++) {
+        vec2 o = vec2(k < 2 ? 0.7 : -0.7, (k & 1) == 0 ? 0.7 : -0.7);
+        sum += CurrentAt(xz + o, fallback);
+    }
+    return sum / 6.0;
 }
 
 // Slope of the simulated surface at xz: the waves rocks shed, a river's plume, the swash
@@ -725,31 +759,44 @@ vec4 ScreenSpaceReflection(vec3 origin, vec3 dir, float roughness, out float tra
 // is no better to look at and far worse in motion: next to it another ray slips through a gap and
 // lands elsewhere, so silhouettes frayed into fringes, others every frame. Smooth, neighbouring
 // pixels look at neighbouring texels, and the filter below does the edges.
-// 'travelled': metres to what it mirrors.
+// 'travelled': metres to what it mirrors. Returns the colour and how much of it the mirror has (less
+// where the ray leaves its picture: held at the edge, one row of texels ran down the water in stripes).
 float MirroredDistance(float a, float viewDepth, float depthRate)
 {
     return clamp((-100.0 * log(max(a, 1e-6)) - viewDepth) / max(depthRate, 0.2), 0.0, 1400.0);
 }
 
-vec3 PlanarReflectionColour(vec3 reflected, mat2x3 posDelta, mat2x3 dirDelta, vec3 viewDir, float roughness, float dist, float skyDistance, out float travelled)
+vec4 PlanarReflectionColour(sampler2D mirror, vec4 plane, mat4 camera, vec3 reflected, mat2x3 posDelta, mat2x3 dirDelta, vec3 viewDir, float roughness, float dist, float skyDistance, out float travelled)
 {
-    vec3 pn = waterReflectionPlane.xyz;  // The point and the ray, mirrored across the plane
-    vec3 ro = surfacePos - 2.0 * (dot(pn, surfacePos) + waterReflectionPlane.w) * pn;
+    vec3 pn = plane.xyz;  // The point and the ray, mirrored across the plane
+    vec3 ro = surfacePos - 2.0 * (dot(pn, surfacePos) + plane.w) * pn;
     vec3 rd = reflected - 2.0 * dot(reflected, pn) * pn;
-    vec4 c0 = waterReflectionViewProj * vec4(ro, 1.0), cd = waterReflectionViewProj * vec4(rd, 0.0);
-    vec2 texels = vec2(textureSize(reflectionMap, 0));
+    vec4 c0 = camera * vec4(ro, 1.0), cd = camera * vec4(rd, 0.0);
+    vec2 texels = vec2(textureSize(mirror, 0));
     float smoothLevel = clamp(log2(texels.y / 45.0), 0.0, 5.0);     // The same share of the view at any size
 
-    float a = textureLod(reflectionMap, clamp(c0.xy / max(c0.w, 1e-3) * 0.5 + 0.5, vec2(0.001), vec2(0.999)), smoothLevel).a;
+    vec2 own = clamp(c0.xy / max(c0.w, 1e-3) * 0.5 + 0.5, vec2(0.001), vec2(0.999));
+    // A ray turned lower than flat water sends it does not see past what stands there: under a bank's
+    // foot the mirror has no ground, but the sky behind it, and it came up in white slivers along the
+    // shore. (Looked up a little higher on the bank: clear of that gap)
+    float bank = textureLod(mirror, vec2(own.x, max(own.y - 6.0 / texels.y, 0.001)), 2.0).a
+               * smoothstep(0.0, 0.015, viewDir.y - reflected.y);
+    float a = max(textureLod(mirror, own, smoothLevel).a, bank);
     for (int k = 0; k < 3; k++) {
         vec4 c = c0 + cd * MirroredDistance(a, c0.w, cd.w);
         vec2 at = clamp(c.xy / max(c.w, 1e-3) * 0.5 + 0.5, vec2(0.001), vec2(0.999));
-        a = mix(a, textureLod(reflectionMap, at, smoothLevel).a, 0.7);  // (All the way could swing to and fro)
+        a = max(mix(a, textureLod(mirror, at, smoothLevel).a, 0.7), bank);  // (All the way could swing to and fro)
     }
     float t = MirroredDistance(a, c0.w, cd.w);
     vec4 hit = c0 + cd * t;
     vec2 ndc = hit.xy / max(hit.w, 1e-3);
     vec2 uv = clamp(ndc * 0.5 + 0.5, vec2(0.001), vec2(0.999));
+    // A little past the picture (a ripple's ray, up over the trees at the bank) its edge is still the
+    // best guess, the more blurred the farther out; what stands in for the mirror would show the open
+    // sky there, in white slivers
+    vec2 beyond = max(abs(ndc) - 1.0, 0.0);
+    float past = max(beyond.x, beyond.y);
+    float has = hit.w > 0.1 ? 1.0 - smoothstep(0.35, 1.1, past) : 0.0;
 
     // Ripples larger than a pixel swing the ray from one pixel to the next: all the mirror shows
     // between the two belongs to this pixel, one point of it would sparkle. The footprint is the
@@ -757,7 +804,7 @@ vec3 PlanarReflectionColour(vec3 reflected, mat2x3 posDelta, mat2x3 dirDelta, ve
     mat2 foot;
     for (int k = 0; k < 2; k++) {
         vec3 dp = posDelta[k] + dirDelta[k] * t;
-        vec4 dc = waterReflectionViewProj * vec4(dp - 2.0 * dot(pn, dp) * pn, 0.0);
+        vec4 dc = camera * vec4(dp - 2.0 * dot(pn, dp) * pn, 0.0);
         foot[k] = (dc.xy - ndc * dc.w) / max(hit.w, 1e-3) * 0.5 * texels;
     }
     // Ripples smaller than a pixel spread the reflected ray: the blur grows with the distance to
@@ -768,6 +815,7 @@ vec3 PlanarReflectionColour(vec3 reflected, mat2x3 posDelta, mat2x3 dirDelta, ve
     vec2 blur;
     blur.y = clamp(spread * abs(projection[1][1]) * 0.5 * texels.y, 1.0, 0.05 * texels.y);
     blur.x = max(blur.y * max(viewDir.y, 0.12), 1.0);
+    blur = max(blur, vec2(min(past * 0.35, 0.1) * texels.y));
     // Both as one ellipse, the sum of their covariances: its axes for the anisotropic filter
     float xx = foot[0].x * foot[0].x + foot[1].x * foot[1].x + blur.x * blur.x;
     float yy = foot[0].y * foot[0].y + foot[1].y * foot[1].y + blur.y * blur.y;
@@ -778,28 +826,28 @@ vec3 PlanarReflectionColour(vec3 reflected, mat2x3 posDelta, mat2x3 dirDelta, ve
     float longest = 0.12 * texels.y;
     vec2 major = axis * min(sqrt(middle + radius), longest) / texels;
     vec2 minor = vec2(-axis.y, axis.x) * min(sqrt(max(middle - radius, 1.0)), longest) / texels;
-    vec3 colour = textureGrad(reflectionMap, uv, major, minor).rgb;
+    vec3 colour = textureGrad(mirror, uv, major, minor).rgb;
 
     // The fog on the way there: to what is seen at that point, not around it (a tree in the fog
     // stands out against the sky by its distance), over the ripples' footprint only
-    float shown = textureGrad(reflectionMap, uv, foot[0] / texels, foot[1] / texels).a;
+    float shown = textureGrad(mirror, uv, foot[0] / texels, foot[1] / texels).a;
     travelled = min(MirroredDistance(shown, c0.w, cd.w), skyDistance);
-    return colour * mix(SkyReflectionLevel(), 1.0, smoothstep(0.0, 0.01, shown));
+    return vec4(colour * mix(SkyReflectionLevel(), 1.0, smoothstep(0.0, 0.01, shown)), has);
 }
 
 // How much of the sun this point of the water sees past the trees and hills far off, beyond the
 // shadow maps: a low sun behind a forest glittered on the lake as if there were none. The mirror has
 // them: mirrored across the plane, the ray toward the sun runs through its image, and is blocked
 // where the mirror shows something about as far away as the ray is there.
-float SunPastTheBanks(vec3 sunDir)
+float SunBlocked(sampler2D mirror, vec4 plane, mat4 camera, float share, vec3 sunDir)
 {
-    if (waterReflectionValid != 1 || sunDir.y > 0.5 || sunDir.y <= 0.0) return 1.0;
-    vec3 pn = waterReflectionPlane.xyz;
-    float above = dot(pn, surfacePos) + waterReflectionPlane.w;
-    if (abs(above) > 3.0) return 1.0;
+    vec3 pn = plane.xyz;
+    float above = dot(pn, surfacePos) + plane.w;
+    share *= 1.0 - smoothstep(2.0, 5.0, abs(above));
+    if (share <= 0.0) return 0.0;
     vec3 ro = surfacePos - 2.0 * above * pn;
     vec3 rd = sunDir - 2.0 * dot(sunDir, pn) * pn;
-    vec4 c0 = waterReflectionViewProj * vec4(ro, 1.0), cd = waterReflectionViewProj * vec4(rd, 0.0);
+    vec4 c0 = camera * vec4(ro, 1.0), cd = camera * vec4(rd, 0.0);
     const int STEPS = 14;
     const float GROWTH = 1.32;
     float blocked = 0.0, t = 18.0;
@@ -808,59 +856,72 @@ float SunPastTheBanks(vec3 sunDir)
         if (c.w > 0.5) {
             vec2 uv = c.xy / c.w * 0.5 + 0.5;
             if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
-            float a = textureLod(reflectionMap, uv, 1.0).a;
+            float a = textureLod(mirror, uv, 1.0).a;
             float shown = -100.0 * log(max(a, 1e-6));   // View depth of what stands there
             float reach = cd.w * t * (GROWTH - 1.0) + 6.0;
             blocked = max(blocked, smoothstep(0.0, 0.02, a) * (1.0 - smoothstep(reach * 0.6, reach * 1.2, abs(shown - c.w))));
         }
         t *= GROWTH;
     }
-    return 1.0 - blocked;
+    return blocked * share;
 }
 
-// What the water mirrors for normal N: where the water lies at (or near) the plane the planar
-// reflection was rendered for, that mirror (the whole scene, off screen too); elsewhere the opaque
-// scene by screen-space reflection, over the camera's surroundings and the sky cubemap along the
-// reflected ray (never lower than flat water would send it, or than 0.03 above the horizon: a ripple
-// turned toward the eye at a grazing angle would send it down into the water, where it would see
-// the next wave, as good as what lies just above the horizon). Hazed by the fog between the water and what it mirrors (the view's fog
-// stops at fogRange, so does this).
+float SunPastTheBanks(vec3 sunDir)
+{
+    if (sunDir.y > 0.5 || sunDir.y <= 0.0) return 1.0;
+    return 1.0 - SunBlocked(reflectionMap, waterMirrorPlane[0], waterMirrorViewProj[0], waterMirrorShare.x, sunDir)
+               - SunBlocked(reflectionMapBefore, waterMirrorPlane[1], waterMirrorViewProj[1], waterMirrorShare.y, sunDir);
+}
+
+// What the water mirrors for normal N: near the height the planar mirror was rendered for, that
+// mirror (the whole scene, off screen too), or two of them while one fades into the other; elsewhere
+// the opaque scene by screen-space reflection, over the camera's surroundings and the sky along the
+// reflected ray. All of it changes over gradually, in space and in time: nothing the mirror knows and
+// the rest does not may be there in one frame, or one pixel, and gone in the next.
+// The ray never goes lower than flat water would send it, or than 0.03 above the horizon: a ripple
+// turned toward the eye at a grazing angle would send it down into the water, where it would see the
+// next wave, as good as what lies just above the horizon. Hazed by the fog between the water and what
+// it mirrors (the view's fog stops at fogRange, so does this).
 vec3 WaterReflection(vec3 N, vec3 viewDir, float roughness, float dist)
 {
     vec3 reflected = reflect(-viewDir, N);
     // Kept just above the water's own surface, not the world's horizontal: a river rises 2-4 %
     // upstream, and a ray kept only 0.03 above level, aimed upstream at a grazing angle, went into
     // the rising water - it met nothing and mirrored bright sky, in bars under the far bank
-    // (upstream only). Also above the planar mirror's plane, which follows that slope.
+    // (upstream only).
     vec3 surfaceUp = normalize(NormalWorld);
     if (!(surfaceUp.y > 0.5)) surfaceUp = vec3(0.0, 1.0, 0.0);
     // At a more grazing view than that the flat water's own reflection is the limit: a fixed one
     // aimed over the far bank, which was missing from the water in front of it
-    vec3 planeUp = waterReflectionPlane.xyz;
     float lowest = clamp(viewDir.y, 0.003, 0.03);
     reflected = normalize(vec3(reflected.x, max(reflected.y, lowest), reflected.z));
     lowest = clamp(dot(viewDir, surfaceUp), 0.003, 0.03);
     reflected = normalize(reflected + surfaceUp * max(lowest - dot(reflected, surfaceUp), 0.0));
-    if (waterReflectionValid == 1) {
-        lowest = clamp(dot(viewDir, planeUp), 0.003, 0.03);
-        reflected = normalize(reflected + planeUp * max(lowest - dot(reflected, planeUp), 0.0));
-    }
 
     // How the ray differs in the neighbouring pixels (here: derivatives need uniform control flow)
     mat2x3 posDelta = mat2x3(dFdx(surfacePos), dFdy(surfacePos)), dirDelta = mat2x3(dFdx(reflected), dFdy(reflected));
 
     float skyFog = max(fogRange - dist, 0.0);
     float reflectance = 0.02 + 0.98 * pow(1.0 - max(dot(N, viewDir), 0.0), 5.0);
+
     // (The ray is followed through the mirror from where this water really is, so it holds for the pools
     // above and below as well, as far as the mirror has what stands around them: reflection_clip.glsl)
-    float planarWeight = waterReflectionValid == 1 ? 1.0 - smoothstep(7.0, 13.0, abs(dot(waterReflectionPlane.xyz, surfacePos) + waterReflectionPlane.w)) : 0.0;
+    vec4 sum = vec4(0.0);       // Colour and share
+    float sumTravelled = 0.0;   // How far the reflected light came (fog along it)
+    for (int k = 0; k < 2; k++) {
+        float share = waterMirrorShare[k] * (1.0 - smoothstep(4.0, 13.0, abs(dot(waterMirrorPlane[k].xyz, surfacePos) + waterMirrorPlane[k].w)));
+        if (share <= 0.0) continue;
+        float way;
+        vec4 shown = k == 0
+            ? PlanarReflectionColour(reflectionMap, waterMirrorPlane[0], waterMirrorViewProj[0], reflected, posDelta, dirDelta, viewDir, roughness, dist, skyFog, way)
+            : PlanarReflectionColour(reflectionMapBefore, waterMirrorPlane[1], waterMirrorViewProj[1], reflected, posDelta, dirDelta, viewDir, roughness, dist, skyFog, way);
+        share *= shown.a;
+        sum += vec4(shown.rgb, 1.0) * share;
+        sumTravelled += way * share;
+    }
 
-    vec3 reflection = vec3(0.0);
-    float travelled = skyFog;   // How far the reflected light came (fog along it)
-    if (planarWeight > 0.0)
-        reflection = PlanarReflectionColour(reflected, posDelta, dirDelta, viewDir, roughness, dist, skyFog, travelled);
-
-    if (planarWeight < 0.99) {
+    float left = 1.0 - sum.a;
+    if (left > 0.01) {
         // The sky, or the camera's surroundings where they cover it (banks, trees beside or behind
         // the view: what screen-space reflection can't reach, off screen and far away)
         vec3 other = textureLod(skybox, reflected, 1.5 + roughness * 6.0).rgb * SkyReflectionLevel();
@@ -871,15 +932,16 @@ vec3 WaterReflection(vec3 N, vec3 viewDir, float roughness, float dist)
         }
         // Banks, rocks, trees on screen (skipped where the reflection barely shows: seen from
         // above, Fresnel ~2 %, or far away)
-        if (reflectance > 0.06 && dist < 150.0) {
+        float shows = smoothstep(0.05, 0.09, reflectance) * (1.0 - smoothstep(100.0, 150.0, dist));
+        if (shows > 0.0) {
             float hitDistance;
             vec4 ssr = ScreenSpaceReflection(surfacePos + N * 0.02, reflected, roughness, hitDistance);
-            ssr.a *= 1.0 - smoothstep(100.0, 150.0, dist);
+            ssr.a *= shows;
             other = mix(other, ssr.rgb, ssr.a);
             otherTravelled = mix(otherTravelled, min(hitDistance, skyFog), ssr.a);
         }
-        reflection = mix(other, reflection, planarWeight);
-        travelled = mix(otherTravelled, travelled, planarWeight);
+        sum += vec4(other, 1.0) * left;
+        sumTravelled += otherTravelled * left;
     }
-    return FogReflection(reflection, surfacePos, reflected, travelled);
+    return FogReflection(sum.rgb / max(sum.a, 1e-4), surfacePos, reflected, sumTravelled / max(sum.a, 1e-4));
 }

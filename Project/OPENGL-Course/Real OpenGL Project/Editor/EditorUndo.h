@@ -41,6 +41,7 @@ public:
 		: restore(std::move(restore)), before(before), after(after), description(std::move(description)) {}
 	void Undo() override { restore(before); }
 	void Redo() override { restore(after); }
+	bool ChangesScene() const override { return false; }	// They are the editor's, not the scene's
 	std::string GetDescription() const override { return description; }
 
 private:

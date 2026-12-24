@@ -90,6 +90,14 @@ struct MeshData
 	// Upload to GPU and return a new Mesh
 	Mesh* ToMesh(int maxInstances = 0) const
 	{
+		glm::vec3 min, max;
+		GetBounds(min, max);
+		return ToMesh(min, max, maxInstances);
+	}
+
+	// The same with its bounds already known (a loader thread computed them)
+	Mesh* ToMesh(const glm::vec3& min, const glm::vec3& max, int maxInstances = 0) const
+	{
 		if (vertices.empty() || indices.empty()) return nullptr;
 		try {
 			Mesh* mesh = new Mesh();
@@ -112,8 +120,6 @@ struct MeshData
 					(unsigned int)indices.size()
 				);
 			}
-			glm::vec3 min, max;
-			GetBounds(min, max);
 			mesh->SetBounds(min, max);
 			return mesh;
 		}
@@ -285,18 +291,32 @@ struct MeshData
 		if (vCount > 0) fwrite(vertices.data(), sizeof(GLfloat), vCount, file);
 		size_t iCount = indices.size(); fwrite(&iCount, sizeof(size_t), 1, file);
 		if (iCount > 0) fwrite(indices.data(), sizeof(unsigned int), iCount, file);
-		fclose(file); return true;
+		const bool written = !ferror(file);
+		return fclose(file) == 0 && written;
 	}
 
 	bool LoadFromBinary(const std::string& path)
 	{
 		FILE* file = nullptr; fopen_s(&file, path.c_str(), "rb");
 		if (!file) return false;
-		size_t vCount = 0; fread(&vCount, sizeof(size_t), 1, file);
-		vertices.resize(vCount); if (vCount > 0) fread(vertices.data(), sizeof(GLfloat), vCount, file);
-		size_t iCount = 0; fread(&iCount, sizeof(size_t), 1, file);
-		indices.resize(iCount); if (iCount > 0) fread(indices.data(), sizeof(unsigned int), iCount, file);
-		fclose(file); return true;
+		_fseeki64(file, 0, SEEK_END);
+		size_t left = (size_t)_ftelli64(file);
+		_fseeki64(file, 0, SEEK_SET);
+		// A cut or damaged file must not become half a mesh, nor ask for a terabyte of memory
+		auto readArray = [&](auto& values) {
+			size_t count = 0;
+			if (left < sizeof(count) || fread(&count, sizeof(count), 1, file) != 1) return false;
+			left -= sizeof(count);
+			if (count > left / sizeof(values[0])) return false;
+			values.resize(count);
+			left -= count * sizeof(values[0]);
+			return count == 0 || fread(values.data(), sizeof(values[0]), count, file) == count;
+		};
+		const bool ok = readArray(vertices) && readArray(indices);
+		fclose(file);
+		InvalidateHeightCache();
+		if (!ok) { printf("[MeshData] Damaged mesh file: %s\n", path.c_str()); vertices.clear(); indices.clear(); }
+		return ok;
 	}
 
 private:

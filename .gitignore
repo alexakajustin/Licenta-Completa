@@ -62,3 +62,8 @@ __pycache__/
 
 # Editor thumbnail cache (Project window)
 **/Cache/Thumbnails/
+
+# What the editor writes while it runs
+**/Autosave/
+**/Crashes/
+**/editor_state.json

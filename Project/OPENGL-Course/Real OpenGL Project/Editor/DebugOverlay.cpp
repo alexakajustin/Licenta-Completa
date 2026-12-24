@@ -244,36 +244,11 @@ void DebugOverlay::Render(EditorUI::WindowState& uiState)
 	panelVisible = false; // Set again by RenderObjectBreakdown while the table is on screen
 	if (!uiState.isDebugOverlayOpen) return;
 
-	ImVec2 displaySize = ImGui::GetIO().DisplaySize;
-	float winWidth = displaySize.x;
-	float winHeight = displaySize.y;
-	float menuHeight = 19.0f;
-	
-	// CPU Debug on bottom-right
-	ImVec2 pos(winWidth - uiState.rightWidth, menuHeight + (winHeight - menuHeight) * uiState.rightHeightRatio);
-	ImVec2 size(uiState.rightWidth, (winHeight - menuHeight) * (1.0f - uiState.rightHeightRatio));
-
-	if (uiState.maximizedWindowID == 5) { // Debug Maximized
-		pos = ImVec2(0, menuHeight);
-		size = ImVec2(winWidth, winHeight - menuHeight);
-	} else if (uiState.maximizedWindowID != -1) { // Something ELSE maximized
-		return;
-	}
-
-	ImGui::SetNextWindowPos(ImVec2(pos.x + ImGui::GetMainViewport()->Pos.x, pos.y + ImGui::GetMainViewport()->Pos.y), ImGuiCond_Always);
-	ImGui::SetNextWindowSize(size, ImGuiCond_Always);
-	ImGui::SetNextWindowBgAlpha(0.95f);
-
-	ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus;
-	
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 8.0f));
-	bool debugOpen = ImGui::Begin("CPU Debug", &uiState.isDebugOverlayOpen, windowFlags);
-	ImGui::PopStyleVar();
+	const ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoCollapse;
+	bool debugOpen = ImGui::Begin("Profiler", &uiState.isDebugOverlayOpen, windowFlags);
 
 	if (debugOpen)
 	{
-		uiState.CheckMaximize(5);
-
 	// --- GPU Info ---
 	ImGui::TextColored(ImVec4(0.4f, 0.8f, 1.0f, 1.0f), "GPU Info");
 	ImGui::Separator();

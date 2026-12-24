@@ -83,7 +83,7 @@ private:
 	struct Level {
 		glm::vec3 min = glm::vec3(0.0f);
 		bool valid = false;
-		bool dirty = true;
+		uint64_t signature = 0; // Of what its voxels show (LevelSignatures)
 	};
 	struct Block {
 		glm::vec4 spacing;  // near, far, intensity, on
@@ -96,7 +96,8 @@ private:
 	void Allocate(const Config& c);
 	void Release();
 	glm::vec3 DesiredLevelMin(int level, const glm::vec3& cameraPos) const;
-	uint64_t SceneSignature(SceneManager& scene);
+	static const int MAX_LEVELS = 4;
+	void LevelSignatures(SceneManager& scene, const glm::vec3& cameraPos, uint64_t* signatures);
 	void Voxelize(int level, SceneManager& scene, const glm::vec3& cameraPos, const GraphicsSettings& gs, GLuint cullShaderID);
 	void Inject(int level, bool writeEmpty, const glm::vec3& cameraPos, const glm::mat4& view, DirectionalLight& sun,
 		PointLight* pointLights, unsigned int pointLightCount, SpotLight* spotLights, unsigned int spotLightCount,
@@ -115,7 +116,7 @@ private:
 	GLuint ubo = 0;
 	GLuint skySampler = 0;     // Trilinear: the probes read the sky's blurred mip levels
 	std::vector<Level> levels;
-	uint64_t sceneSignature = 0;
+	uint32_t lastRefresh = 0; // Frame of the last level voxelized again because the scene changed
 	int dirtyCursor = 0, injectCursor = 0;
 	uint32_t frame = 0;
 	// Frames left of the warm-up after a reset (scene loaded, GI turned on): every probe traced

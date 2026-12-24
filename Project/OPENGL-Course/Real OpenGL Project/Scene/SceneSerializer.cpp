@@ -26,18 +26,49 @@
 #include "Rendering/PrimitiveGenerator.h"
 #include "Core/AssetManager.h"
 #include "Core/ServiceLocator.h"
+#include "Core/ParallelLoad.h"
+#include "Rendering/MeshUpload.h"
+#include "Rendering/StagingBuffer.h"
+#include "Rendering/TextureCache.h"
+#include "Rendering/Model.h"
 #include "CommonValues.h"
 
 #include "External Libs/nlohmann/json.hpp"
 
+#include <chrono>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <set>
 #include <thread>
 
 #pragma comment(lib, "comdlg32.lib")
 
 using json = nlohmann::json;
+
+namespace
+{
+	// A file is written next to its old version and takes its place when it is complete: a crash or a
+	// full disk in the middle of a save leaves the last good one
+	bool ReplaceFileWith(const std::string& path, const std::function<bool(const std::string&)>& write)
+	{
+		const std::string temporary = path + ".tmp";
+		if (write(temporary) && MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+		DeleteFileA(temporary.c_str());
+		printf("[SceneSerializer] ERROR: Could not write %s\n", path.c_str());
+		return false;
+	}
+
+	// The files beside a scene are named after its objects; two objects of one name need two files
+	std::string SidecarName(std::string name, std::set<std::string>& taken)
+	{
+		for (char& ch : name) if (strchr(" \\/:<>|*?\"", ch)) ch = '_';
+		auto key = [](std::string k) { for (char& ch : k) ch = (char)tolower((unsigned char)ch); return k; };
+		std::string unique = name;
+		for (int n = 2; !taken.insert(key(unique)).second; n++) unique = name + "_" + std::to_string(n);
+		return unique;
+	}
+}
 
 // =====================================================================
 // Win32 Native File Dialogs
@@ -104,6 +135,8 @@ static std::string GetTexturePath(Texture* tex)
 
 bool SceneSerializer::SaveScene(const std::string& filePath, SceneManager& scene, Camera* camera)
 {
+	bool complete = true;	// Every file beside it written
+	std::set<std::string> meshNames, instanceNames;
 	json j;
 	j["version"] = 1;
 
@@ -210,17 +243,13 @@ bool SceneSerializer::SaveScene(const std::string& filePath, SceneManager& scene
 		{
 			std::filesystem::path scenePath(filePath);
 			std::string sceneStem = scenePath.stem().string();
-			std::string objName = obj->GetName();
-			
-			// Sanitize object name for filesystem
-			for (char& c : objName) if (c == ' ' || c == '\\' || c == '/' || c == ':' || c == '<' || c == '>' || c == '|' || c == '*' || c == '?') c = '_';
-			
-			std::string meshFileName = sceneStem + "_" + objName + ".mesh";
+			std::string meshFileName = sceneStem + "_" + SidecarName(obj->GetName(), meshNames) + ".mesh";
 			std::string meshFilePath = (scenePath.parent_path() / meshFileName).string();
-			
-			if (obj->GetCPUMeshData().SaveToBinary(meshFilePath)) {
+
+			if (ReplaceFileWith(meshFilePath, [&](const std::string& path) { return obj->GetCPUMeshData().SaveToBinary(path); })) {
 				objJson["customMeshPath"] = meshFileName;
 			}
+			else complete = false;
 		}
 
 		// Texture Layers
@@ -379,6 +408,7 @@ bool SceneSerializer::SaveScene(const std::string& filePath, SceneManager& scene
 		if (constant) lightJson["constant"] = *constant;
 		if (linear) lightJson["linear"] = *linear;
 		if (exponent) lightJson["exponent"] = *exponent;
+		if (light->GetSpotEdgePtr()) lightJson["edge"] = *light->GetSpotEdgePtr();
 
 		lightsArray.push_back(lightJson);
 	}
@@ -395,37 +425,39 @@ bool SceneSerializer::SaveScene(const std::string& filePath, SceneManager& scene
 		// Save the cpuInstances to a binary file
 		std::filesystem::path scenePath(filePath);
 		std::string sceneStem = scenePath.stem().string();
-		std::string safeGroupName = group->GetName();
-		for (char& c : safeGroupName) if (c == ' ' || c == '\\' || c == '/' || c == ':' || c == '<' || c == '>' || c == '|' || c == '*' || c == '?') c = '_';
-		std::string instFileName = sceneStem + "_" + safeGroupName + ".inst";
+		std::string instFileName = sceneStem + "_" + SidecarName(group->GetName(), instanceNames) + ".inst";
 		std::string instFilePath = (scenePath.parent_path() / instFileName).string();
 
 		// Write binary instance data
-		std::ofstream instFile(instFilePath, std::ios::binary);
-		if (instFile.is_open())
-		{
+		if (ReplaceFileWith(instFilePath, [&](const std::string& path) {
+			std::ofstream instFile(path, std::ios::binary);
 			uint32_t count = (uint32_t)group->cpuInstances.size();
 			instFile.write((const char*)&count, sizeof(uint32_t));
-			if (count > 0) {
-				instFile.write((const char*)group->cpuInstances.data(), count * sizeof(InstancedGroup::PackedInstance));
-			}
+			if (count > 0) instFile.write((const char*)group->cpuInstances.data(), count * sizeof(InstancedGroup::PackedInstance));
 			instFile.close();
-			groupJson["instanceDataPath"] = instFileName;
-		}
+			return instFile.good();
+		})) groupJson["instanceDataPath"] = instFileName;
+		else complete = false;
 
 		instancedGroupsArray.push_back(groupJson);
 	}
 	j["instancedGroups"] = instancedGroupsArray;
 
 	// ========== Write to File ==========
-	std::ofstream file(filePath);
-	if (!file.is_open())
-	{
-		printf("[SceneSerializer] ERROR: Could not open file for writing: %s\n", filePath.c_str());
+	std::string text;
+	try { text = j.dump(4); }
+	catch (const std::exception& e) {	// A name that is not UTF-8
+		printf("[SceneSerializer] ERROR: Could not write the scene: %s\n", e.what());
 		return false;
 	}
-	file << j.dump(4);
-	file.close();
+	// The version before this one stays beside it
+	if (complete) CopyFileA(filePath.c_str(), (filePath + ".bak").c_str(), FALSE);
+	if (!complete || !ReplaceFileWith(filePath, [&](const std::string& path) {
+		std::ofstream file(path);
+		file << text;
+		file.close();
+		return file.good();
+	})) return false;
 
 	printf("[SceneSerializer] Scene saved to: %s\n", filePath.c_str());
 	return true;
@@ -435,6 +467,243 @@ bool SceneSerializer::SaveScene(const std::string& filePath, SceneManager& scene
 // Load Scene
 // =====================================================================
 
+namespace
+{
+	double Seconds()
+	{
+		return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+	}
+
+	// Everything a scene file reads from the disk, loaded before its objects are built: textures and
+	// baked meshes on all cores, uploaded by the main thread as they come, and models meanwhile
+	class SceneAssets
+	{
+	public:
+		struct BakedMesh
+		{
+			std::shared_ptr<MeshData> data;
+			glm::vec3 min = glm::vec3(0.0f), max = glm::vec3(0.0f);
+			MeshUpload upload;
+			Mesh* mesh = nullptr;
+		};
+
+		void Load(const json& scene, const std::filesystem::path& folder, const SceneProgressCallback& progress)
+		{
+			const double start = Seconds();
+			static const json none = json::array();
+			const json& objects = scene.contains("objects") ? scene["objects"] : none;
+			meshes.resize(objects.size());
+			Collect(objects, folder);
+			CollectInstances(scene, folder);
+			Shader::CheckSharedSources();	// Shaders edited since the last scene are compiled again
+
+			// The files are read and decoded straight into memory the GPU copies from
+			const std::shared_ptr<StagingBuffer> shared = StagingBuffer::Acquire();
+			StagingBuffer& staging = *shared;
+			AssetManager* models = ServiceLocator::GetAssetManager();
+			for (const std::string& path : NeededModels(scene)) models->GetModel(path);
+
+			const size_t firstInstances = requests.size() + meshFiles.size();
+			const size_t total = firstInstances + instanceFiles.size();
+			double nextUpdate = 0.0;
+			auto report = [&](size_t done) {
+				models->Update();	// Uploads of the models, staging memory used again
+				// Drawing the window waits for the monitor: a few times a second is enough
+				if (!progress || Seconds() < nextUpdate) return;
+				const int left = models->GetActiveTasksCount();
+				const size_t files = total + modelCount;
+				const float part = files ? (float)(done + modelCount - (std::min)((size_t)left, modelCount)) / (float)files : 1.0f;
+				progress(15.0f + part * 25.0f, part * 100.0f, "Loading Assets (" + std::to_string(total - done + left) + " left)...");
+				nextUpdate = Seconds() + 0.1;
+			};
+
+			ParallelLoad::Work work;
+			work.load = [&](size_t i) -> size_t {
+				if (i < requests.size()) return requests[i].Load(&staging);
+				if (i >= firstInstances) { ReadInstances(instanceFiles[i - firstInstances]); return 0; }
+				const auto& [object, file] = meshFiles[i - requests.size()];
+				BakedMesh& baked = meshes[object];
+				auto data = std::make_shared<MeshData>();
+				if (!data->LoadFromBinary(file)) return 0;
+				data->GetBounds(baked.min, baked.max);
+				const size_t waiting = baked.upload.Stage(*data, staging);
+				baked.data = std::move(data);
+				return waiting;
+			};
+			work.finish = [&](size_t i) {
+				if (i < requests.size()) { loaded[{ requests[i].path, requests[i].kind }] = requests[i].Finish(); return; }
+				if (i >= firstInstances) return;
+				BakedMesh& baked = meshes[meshFiles[i - requests.size()].first];
+				if (baked.data) baked.mesh = baked.upload.Finish(*baked.data, baked.min, baked.max);
+			};
+			work.meanwhile = report;
+			ParallelLoad::Run(total, work);
+
+			while (models->GetActiveTasksCount() > 0) {
+				report(total);
+				AssetManager::WaitForLoaders();
+			}
+			printf("[SceneSerializer] Assets: %zu textures, %zu meshes, %zu instance files and %zu models in %.2f s\n",
+				requests.size(), meshFiles.size(), instanceFiles.size(), modelCount, Seconds() - start);
+		}
+
+		// The mesh baked for object i, if it has one
+		BakedMesh& MeshOf(size_t i) { return meshes[i]; }
+
+		// The instances saved for a group, read ahead. False: no such file, or damaged
+		bool TakeInstances(const std::string& path, std::vector<InstancedGroup::PackedInstance>& instances)
+		{
+			for (InstanceFile& file : instanceFiles)
+			{
+				if (file.path != path || !file.ok) continue;
+				// (two groups may share a file)
+				if (--file.users > 0) instances = file.instances;
+				else instances = std::move(file.instances);
+				return true;
+			}
+			return false;
+		}
+
+		// The scene's texture of a path. A path is one texture for the whole scene: whichever way it
+		// is asked for first (colour or displacement map) is how the others get it
+		Texture* GetTexture(const std::string& path, TextureCache::Kind kind = TextureCache::Kind::Colour)
+		{
+			auto used = textures.find(path);
+			if (used != textures.end()) return used->second;
+			auto it = loaded.find({ path, kind });
+			Texture* texture = it != loaded.end() ? it->second : TextureCache::Get(path, kind);
+			if (texture) textures[path] = texture;
+			return texture;
+		}
+
+	private:
+		void Want(const std::string& path, TextureCache::Kind kind = TextureCache::Kind::Colour)
+		{
+			if (path.empty() || !wanted.insert({ path, kind }).second) return;
+			TextureCache::Request request;
+			request.path = path;
+			request.kind = kind;
+			requests.push_back(request);
+		}
+
+		void Collect(const json& objects, const std::filesystem::path& folder)
+		{
+			for (size_t i = 0; i < objects.size(); i++)
+			{
+				const json& object = objects[i];
+				Want(object.value("texturePath", ""));
+				Want(object.value("normalMapPath", ""));
+				if (object.contains("material"))
+					for (auto it = object["material"].begin(); it != object["material"].end(); ++it)
+						if (it.value().is_string() && it.key().find("shader") == std::string::npos) Want(it.value().get<std::string>());
+				if (object.contains("textureLayers"))
+					for (const json& layer : object["textureLayers"]) {
+						Want(layer.value("texturePath", ""));
+						Want(layer.value("normalMapPath", ""));
+						Want(layer.value("displacementMapPath", ""), TextureCache::Kind::Grayscale);
+					}
+				if (object.contains("customMeshPath"))
+					meshFiles.push_back({ i, (folder / object["customMeshPath"].get<std::string>()).string() });
+			}
+		}
+
+		struct InstanceFile
+		{
+			std::string path;
+			std::vector<InstancedGroup::PackedInstance> instances;
+			int users = 1;
+			bool ok = false;
+		};
+
+		void CollectInstances(const json& scene, const std::filesystem::path& folder)
+		{
+			if (!scene.contains("instancedGroups")) return;
+			for (const json& group : scene["instancedGroups"])
+			{
+				const std::string name = group.value("instanceDataPath", "");
+				if (name.empty()) continue;
+				const std::string path = (folder / name).string();
+				auto same = std::find_if(instanceFiles.begin(), instanceFiles.end(), [&](const InstanceFile& f) { return f.path == path; });
+				if (same != instanceFiles.end()) { same->users++; continue; }
+				InstanceFile file;
+				file.path = path;
+				instanceFiles.push_back(std::move(file));
+			}
+		}
+
+		static void ReadInstances(InstanceFile& file)
+		{
+			std::ifstream in(file.path, std::ios::binary | std::ios::ate);
+			if (!in) return;
+			const uint64_t size = (uint64_t)in.tellg();
+			in.seekg(0);
+			uint32_t count = 0;
+			if (!in.read((char*)&count, sizeof(count))) return;
+			if (size < sizeof(count) + (uint64_t)count * sizeof(InstancedGroup::PackedInstance)) return;	// Cut short
+			file.instances.resize(count);
+			in.read((char*)file.instances.data(), (std::streamsize)count * sizeof(InstancedGroup::PackedInstance));
+			file.ok = (bool)in;
+		}
+
+		// The models something in the scene uses. An imported model of many meshes is not one of them
+		// when all its parts were baked into the scene: its object only remembers where it came from.
+		// (Whoever needs it after all, like a node, still gets it: AssetManager::GetLoadedModel.)
+		std::set<std::string> NeededModels(const json& scene)
+		{
+			static const json none = json::array();
+			const json& objects = scene.contains("objects") ? scene["objects"] : none;
+			auto stringOf = [](const json& object, const char* key) { return object.value(key, ""); };
+
+			std::vector<int> children(objects.size(), 0), unbaked(objects.size(), 0);
+			std::map<std::string, size_t> byName;
+			for (size_t i = objects.size(); i-- > 0;) byName[stringOf(objects[i], "name")] = i;
+			for (const json& object : objects)
+			{
+				int parent = object.value("parentIndex", -1);
+				if (parent < 0) {
+					std::string name = stringOf(object, "parent");
+					if (name.empty()) name = stringOf(object, "parentName");
+					auto it = name.empty() ? byName.end() : byName.find(name);
+					if (it == byName.end()) continue;
+					parent = (int)it->second;
+				}
+				if (parent >= (int)objects.size()) continue;
+				children[parent]++;
+				if (!object.contains("customMeshPath")) unbaked[parent]++;
+			}
+
+			std::set<std::string> instanced;
+			if (scene.contains("instancedGroups"))
+				for (const json& group : scene["instancedGroups"]) instanced.insert(stringOf(group, "sourceObjectName"));
+			const std::string graphs = (scene.contains("nodeGraphs") ? scene["nodeGraphs"].dump() : std::string())
+				+ (scene.contains("nodeGraph") ? scene["nodeGraph"].dump() : std::string());
+
+			std::set<std::string> needed;
+			for (size_t i = 0; i < objects.size(); i++)
+			{
+				const std::string path = stringOf(objects[i], "modelPath"), name = stringOf(objects[i], "name");
+				if (path.empty()) continue;
+				const bool onlyParts = Model::PeekMeshCount(path) > 1 && children[i] > 0 && unbaked[i] == 0
+					&& !instanced.count(name) && !instanced.count(name.substr(0, name.find(" (")))
+					&& graphs.find(json(name).dump()) == std::string::npos;
+				if (onlyParts) printf("[SceneSerializer] Not loading '%s': its parts are in the scene\n", path.c_str());
+				else needed.insert(path);
+			}
+			modelCount = needed.size();
+			return needed;
+		}
+
+		std::vector<TextureCache::Request> requests;
+		std::set<std::pair<std::string, TextureCache::Kind>> wanted;
+		std::map<std::pair<std::string, TextureCache::Kind>, Texture*> loaded;	// nullptr: cannot be read
+		std::map<std::string, Texture*> textures;	// Handed out so far
+		std::vector<std::pair<size_t, std::string>> meshFiles;	// Object, file
+		std::vector<BakedMesh> meshes;	// Per object
+		std::vector<InstanceFile> instanceFiles;
+		size_t modelCount = 0;
+	};
+}
+
 bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene,
 	DirectionalLight& mainLight,
 	PointLight* pointLights, unsigned int& pointLightCount,
@@ -443,6 +712,7 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 	Camera* camera,
 	SceneProgressCallback progressCallback)
 {
+	const double loadStart = Seconds();
 	if (progressCallback) progressCallback(5.0f, 0.0f, "Opening Scene File...");
 
 	std::ifstream file(filePath);
@@ -489,76 +759,31 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 	pointLightCount = 0;
 	spotLightCount = 0;
 
-	// ========== Pre-load Models ==========
-	if (j.contains("objects"))
-	{
-		if (progressCallback) progressCallback(15.0f, 0.0f, "Preparing Assets...");
-
-		// Pass 0: Collect unique model paths to avoid redundant overhead
-		std::set<std::string> uniquePaths;
-		for (auto& objJson : j["objects"]) {
-			std::string path = objJson.value("modelPath", "");
-			if (!path.empty()) uniquePaths.insert(path);
-		}
-
-		// Pass 0.5: Trigger background loading
-		for (const auto& path : uniquePaths) {
-			ServiceLocator::GetAssetManager()->GetModel(path);
-		}
-		
-		// Responsive Wait: Process GPU uploads while keeping UI alive
-		size_t initialTasks = ServiceLocator::GetAssetManager()->GetActiveTasksCount();
-		while (ServiceLocator::GetAssetManager()->GetActiveTasksCount() > 0)
-		{
-			ServiceLocator::GetAssetManager()->Update(); // Process ready GPU uploads
-			
-			if (progressCallback) {
-				size_t remaining = ServiceLocator::GetAssetManager()->GetActiveTasksCount();
-				float progress = 15.0f + (initialTasks > 0 ? (1.0f - (float)remaining / initialTasks) * 15.0f : 15.0f);
-				progressCallback(progress, 0.0f, "Uploading GPU Assets (" + std::to_string(remaining) + " left)...");
-			}
-			
-			// Small sleep to avoid pegged CPU if no tasks are ready for GPU yet
-			std::this_thread::sleep_for(std::chrono::milliseconds(1));
-		}
-	}
+	// ========== Load the assets, all at once ==========
+	const std::filesystem::path sceneFolder = std::filesystem::path(filePath).parent_path();
+	SceneAssets assets;
+	assets.Load(j, sceneFolder, progressCallback);
 
 	// ========== Load Objects ==========
 	if (j.contains("objects"))
 	{
-		if (progressCallback) progressCallback(40.0f, 0.0f, "Instantiating Objects (Parallel)...");
-		
 		int objCount = (int)j["objects"].size();
 		std::vector<GameObject*> loadedObjects(objCount, nullptr);
 
-		// Pass 1: Parallel instantiation using all available cores
-		const int chunkSize = 100;
-		std::vector<std::future<void>> futures;
-		
-		for (int i = 0; i < objCount; i += chunkSize)
+		// Pass 1: the objects themselves. On this thread: a planet compiles its shader, which a
+		// worker would ask this thread to do while this thread waits for the worker
+		for (int k = 0; k < objCount; k++)
 		{
-			int end = (std::min)(i + chunkSize, objCount);
-			futures.push_back(std::async(std::launch::async, [i, end, &j, &loadedObjects]() {
-				for (int k = i; k < end; k++) {
-					auto& objJson = j["objects"][k];
-					std::string name = objJson.value("name", "Object");
-					std::string primType = objJson.value("primitiveType", "");
-					
-					GameObject* obj = nullptr;
-					if (primType == "Planet") obj = new Planet(name);
-					else obj = new GameObject(name);
-					
-					loadedObjects[k] = obj;
-				}
-			}));
+			auto& objJson = j["objects"][k];
+			std::string name = objJson.value("name", "Object");
+			if (objJson.value("primitiveType", "") == "Planet") loadedObjects[k] = new Planet(name);
+			else loadedObjects[k] = new GameObject(name);
 		}
-		for (auto& f : futures) f.wait();
 
 		if (progressCallback) progressCallback(55.0f, 0.0f, "Finalizing Objects...");
 
 		// Pass 1.5: Set properties (non-parallel for safety)
 		int objIndex = 0;
-		std::map<std::string, Texture*> localTextureCache;
 		std::map<std::string, Material*> localMaterialCache;
 
 		for (int k = 0; k < objCount; k++)
@@ -590,15 +815,19 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 					p.seed = pJson.value("seed", 12345);
 					p.radius = pJson.value("radius", 100.0f);
 					planet->SetParams(p);
-					planet->Generate(); // Rebuild with loaded subdivisions/radius
+					if (assets.MeshOf(k).data) planet->SetupAppearance(); // Its mesh is in the scene, set below
+					else planet->Generate(); // Rebuild with loaded subdivisions/radius
 				}
 			}
 
 			if (!modelPath.empty())
 			{
-				Model* model = ServiceLocator::GetAssetManager()->GetModel(modelPath);
-				if (model && model->GetMeshCount() == 1) {
-					obj->SetModel(model);
+				// Only a model of a single mesh is the object's own; one of many is its children's
+				if (Model::PeekMeshCount(modelPath) <= 1) {
+					Model* model = ServiceLocator::GetAssetManager()->GetLoadedModel(modelPath);
+					if (model && model->GetMeshCount() == 1) {
+						obj->SetModel(model);
+					}
 				}
 				obj->SetModelSourcePath(modelPath);
 			}
@@ -606,13 +835,13 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 			// Load custom binary baked mesh
 			if (objJson.contains("customMeshPath"))
 			{
-				std::string meshFileName = objJson["customMeshPath"].get<std::string>();
-				std::string meshFilePath = (std::filesystem::path(filePath).parent_path() / meshFileName).string();
-				MeshData bakedData;
-				if (bakedData.LoadFromBinary(meshFilePath)) {
-					obj->SetMesh(bakedData.ToMesh());
-					obj->SetCPUMeshData(bakedData);
+				SceneAssets::BakedMesh& baked = assets.MeshOf(k);
+				if (baked.data) {
+					obj->SetMesh(baked.mesh);
+					obj->SetCPUMeshData(baked.data, baked.min, baked.max);
 				}
+				else printf("[SceneSerializer] WARNING: '%s' has no geometry: %s is missing or damaged (it belongs beside the scene file)\n",
+					obj->GetName().c_str(), objJson["customMeshPath"].dump().c_str());
 			}
 
 			// Transform
@@ -633,34 +862,18 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 				}
 			}
 
-			// Texture Loading (Optimized with Cache)
+			// Texture
 			std::string texPath = objJson.value("texturePath", "");
 			if (!texPath.empty())
 			{
-				if (localTextureCache.count(texPath)) {
-					obj->SetTexture(localTextureCache[texPath]);
-				} else {
-					Texture* tex = new Texture(texPath.c_str());
-					if (tex->LoadTextureA()) {
-						obj->SetTexture(tex);
-						localTextureCache[texPath] = tex;
-					} else { delete tex; }
-				}
+				if (Texture* tex = assets.GetTexture(texPath)) obj->SetTexture(tex);
 			}
 
-			// Normal Map (Optimized with Cache)
+			// Normal Map
 			std::string normPath = objJson.value("normalMapPath", "");
 			if (!normPath.empty())
 			{
-				if (localTextureCache.count(normPath)) {
-					obj->SetNormalMap(localTextureCache[normPath]);
-				} else {
-					Texture* norm = new Texture(normPath.c_str());
-					if (norm->LoadTextureA()) {
-						obj->SetNormalMap(norm);
-						localTextureCache[normPath] = norm;
-					} else { delete norm; }
-				}
+				if (Texture* norm = assets.GetTexture(normPath)) obj->SetNormalMap(norm);
 			}
 
 			// Material Loading (Shared Cache)
@@ -680,15 +893,13 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 						std::string vPath = matJson["shader_vert"].get<std::string>();
 						std::string fPath = matJson["shader_frag"].get<std::string>();
 						if (!vPath.empty() && !fPath.empty()) {
-							Shader* customShader = new Shader();
+							// One program for all the materials with these files
+							std::string tcsPath, tesPath;
 							if (matJson.contains("shader_tcs") && matJson.contains("shader_tes")) {
-								std::string tcsPath = matJson["shader_tcs"].get<std::string>();
-								std::string tesPath = matJson["shader_tes"].get<std::string>();
-								customShader->CreateFromFiles(vPath.c_str(), tcsPath.c_str(), tesPath.c_str(), fPath.c_str());
-							} else {
-								customShader->CreateFromFiles(vPath.c_str(), fPath.c_str());
+								tcsPath = matJson["shader_tcs"].get<std::string>();
+								tesPath = matJson["shader_tes"].get<std::string>();
 							}
-							mat->SetShader(customShader);
+							mat->SetShader(Shader::GetShared(vPath, fPath, tcsPath, tesPath));
 						}
 					}
 
@@ -713,16 +924,7 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 						}
 						else if (it.value().is_string()) {
 							std::string path = it.value().get<std::string>();
-							// ... (rest of texture loading logic)
-							if (localTextureCache.count(path)) {
-								mat->SetTexture(key, localTextureCache[path]);
-							} else {
-								Texture* t = new Texture(path.c_str());
-								if (t->LoadTextureA()) {
-									mat->SetTexture(key, t);
-									localTextureCache[path] = t;
-								} else delete t;
-							}
+							if (Texture* t = assets.GetTexture(path)) mat->SetTexture(key, t);
 						}
 						else if (it.value().is_array()) {
 							if (it.value().size() == 2) mat->SetVec2(key, glm::vec2(it.value()[0], it.value()[1]));
@@ -735,7 +937,7 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 				}
 			}
 
-			// Texture Layers (Optimized with Cache)
+			// Texture Layers
 			if (objJson.contains("textureLayers"))
 			{
 				for (const auto& layerJson : objJson["textureLayers"])
@@ -745,30 +947,9 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 					std::string np = layerJson.value("normalMapPath", "");
 					std::string dp = layerJson.value("displacementMapPath", "");
 
-					if (!tp.empty()) {
-						if (localTextureCache.count(tp)) layer.texture = localTextureCache[tp];
-						else {
-							Texture* t = new Texture(tp.c_str());
-							if (t->LoadTextureA()) { layer.texture = t; localTextureCache[tp] = t; }
-							else delete t;
-						}
-					}
-					if (!np.empty()) {
-						if (localTextureCache.count(np)) layer.normalMap = localTextureCache[np];
-						else {
-							Texture* t = new Texture(np.c_str());
-							if (t->LoadTextureA()) { layer.normalMap = t; localTextureCache[np] = t; }
-							else delete t;
-						}
-					}
-					if (!dp.empty()) {
-						if (localTextureCache.count(dp)) layer.displacementMap = localTextureCache[dp];
-						else {
-							Texture* t = new Texture(dp.c_str());
-							if (t->LoadTextureGrayscale()) { layer.displacementMap = t; localTextureCache[dp] = t; }
-							else delete t;
-						}
-					}
+					if (!tp.empty()) layer.texture = assets.GetTexture(tp);
+					if (!np.empty()) layer.normalMap = assets.GetTexture(np);
+					if (!dp.empty()) layer.displacementMap = assets.GetTexture(dp, TextureCache::Kind::Grayscale);
 
 					layer.texturePath = tp;
 					layer.normalMapPath = np;
@@ -933,7 +1114,7 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 				std::string sourcePath = parent->GetModelSourcePath();
 				if (!sourcePath.empty() && !loadedObjects[i]->GetMesh() && !loadedObjects[i]->GetModel())
 				{
-					Model* parentModel = ServiceLocator::GetAssetManager()->GetModel(sourcePath);
+					Model* parentModel = ServiceLocator::GetAssetManager()->GetLoadedModel(sourcePath);
 					if (parentModel) 
 					{
 						// Optimize mesh lookup by indexing the model once
@@ -1082,7 +1263,7 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 						pos.x, pos.y, pos.z,
 						dir.x, dir.y, dir.z,
 						con, lin, exp,
-						20.0f  // Default edge angle
+						lightJson.value("edge", 20.0f)
 					);
 
 					LightObject* lightObj = new LightObject(name, &spotLights[spotLightCount]);
@@ -1107,20 +1288,12 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 			if (instFileName.empty()) continue;
 
 			std::string instFilePath = (std::filesystem::path(filePath).parent_path() / instFileName).string();
-			std::ifstream instFile(instFilePath, std::ios::binary);
-			if (!instFile.is_open())
+			std::vector<InstancedGroup::PackedInstance> instances;
+			if (!assets.TakeInstances(instFilePath, instances))
 			{
-				printf("[SceneSerializer] Warning: Could not find instance data file %s\n", instFilePath.c_str());
+				printf("[SceneSerializer] Warning: Could not read instance data file %s\n", instFilePath.c_str());
 				continue;
 			}
-
-			uint32_t count = 0;
-			instFile.read((char*)&count, sizeof(uint32_t));
-			std::vector<InstancedGroup::PackedInstance> instances(count);
-			if (count > 0) {
-				instFile.read((char*)instances.data(), count * sizeof(InstancedGroup::PackedInstance));
-			}
-			instFile.close();
 
 			// Reconstruct setup by finding the source object
 			GameObject* sourceObj = scene.FindObject(sourceObjName);
@@ -1148,7 +1321,7 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 				
 				InstancedGroup* group = new InstancedGroup(name);
 				group->SetSourceObjectName(sourceObjName);
-				group->Setup(mesh, instances, mat, tex, norm, layers);
+				group->Prepare(mesh, std::move(instances), mat, tex, norm, layers); // Uploaded at the end
 				scene.AddInstancedGroup(group);
 			}
 			else if (sourceObj && (sourceObj->GetModel() || !sourceObj->GetModelSourcePath().empty()))
@@ -1156,7 +1329,7 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 				// Multi-mesh models are not attached to their object (only single-mesh ones are),
 				// so take the model from its source path, like the Scatter node does
 				Model* model = sourceObj->GetModel() ? sourceObj->GetModel()
-					: ServiceLocator::GetAssetManager()->GetModel(sourceObj->GetModelSourcePath());
+					: ServiceLocator::GetAssetManager()->GetLoadedModel(sourceObj->GetModelSourcePath());
 				std::vector<std::string> meshNames;
 				if (model) meshNames = model->GetMeshNames();
 				auto findMesh = [&](const std::string& meshName) -> int {
@@ -1194,7 +1367,7 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 
 					InstancedGroup* group = new InstancedGroup(name);
 					group->SetSourceObjectName(sourceObjName);
-					group->Setup(mesh, instances, mat, tex, norm, layers);
+					group->Prepare(mesh, std::move(instances), mat, tex, norm, layers); // Uploaded at the end
 					// LOD meshes of this part ("<mesh name>_LOD1", "_LOD2")
 					if (!baseName.empty()) {
 						for (int lod = 1; lod <= 2; lod++) {
@@ -1274,8 +1447,11 @@ bool SceneSerializer::LoadScene(const std::string& filePath, SceneManager& scene
 		printf("[SceneSerializer] Node Graphs restored and auto-executed (%d tabs).\n", (int)scene.GetGraphTabs().size());
 	}
 
-	printf("[SceneSerializer] Scene loaded from: %s (%d objects, %d lights)\n",
-		filePath.c_str(), (int)scene.GetObjects().size(), (int)scene.GetLights().size());
+	// The groups nodes made again above were replaced; the rest go to the GPU now
+	for (InstancedGroup* group : scene.GetInstancedGroups()) group->Upload();
+
+	printf("[SceneSerializer] Scene loaded from: %s (%d objects, %d lights) in %.2f s\n",
+		filePath.c_str(), (int)scene.GetObjects().size(), (int)scene.GetLights().size(), Seconds() - loadStart);
 
 	return true;
 }
@@ -1450,9 +1626,7 @@ void SceneSerializer::RestoreObject(GameObject* obj, const std::string& jsonStr,
 				currentMat->GetShader()->GetFragmentPath() != f) 
 			{
 				Material* newMat = new Material();
-				Shader* s = new Shader();
-				s->CreateFromFiles(v.c_str(), f.c_str());
-				newMat->SetShader(s);
+				newMat->SetShader(Shader::GetShared(v, f));
 				obj->SetMaterial(newMat);
 			}
 		}
@@ -1611,6 +1785,7 @@ std::string SceneSerializer::SnapshotLight(LightObject* light)
 	if (light->GetConstantPtr()) j["constant"] = *light->GetConstantPtr();
 	if (light->GetLinearPtr()) j["linear"] = *light->GetLinearPtr();
 	if (light->GetExponentPtr()) j["exponent"] = *light->GetExponentPtr();
+	if (light->GetSpotEdgePtr()) j["edge"] = *light->GetSpotEdgePtr();
 	if (light->GetSpotEdgePtr()) j["spotEdge"] = *light->GetSpotEdgePtr();
 
 	return j.dump();
@@ -1642,6 +1817,7 @@ void SceneSerializer::RestoreLight(LightObject* light, const std::string& jsonSt
 	if (j.contains("constant") && light->GetConstantPtr()) *light->GetConstantPtr() = j["constant"].get<float>();
 	if (j.contains("linear") && light->GetLinearPtr()) *light->GetLinearPtr() = j["linear"].get<float>();
 	if (j.contains("exponent") && light->GetExponentPtr()) *light->GetExponentPtr() = j["exponent"].get<float>();
+	if (j.contains("edge") && light->GetSpotEdgePtr()) *light->GetSpotEdgePtr() = j["edge"].get<float>();
 	if (j.contains("spotEdge") && light->GetSpotEdgePtr()) *light->GetSpotEdgePtr() = j["spotEdge"].get<float>();
 
 	// For directional lights, update direction vector from restored pitch/yaw

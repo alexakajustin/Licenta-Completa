@@ -140,6 +140,16 @@ GLfloat Window::getYScrollChange()
 	return theChange;
 }
 
+void Window::setCursorEnabled(bool enabled)
+{
+	if (enabled == cursorEnabled) return;
+	cursorEnabled = enabled;
+	glfwSetInputMode(mainWindow, GLFW_CURSOR, enabled ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_DISABLED);
+	// The cursor jumps: not a movement
+	mouseFirstMoved = true;
+	xChange = yChange = 0.0f;
+}
+
 void Window::handleKeys(GLFWwindow* window, int key, int code, int action, int mode)
 {
 	// convert back the glfw pointer to normal window class pointer so that we can use the data
@@ -148,18 +158,10 @@ void Window::handleKeys(GLFWwindow* window, int key, int code, int action, int m
 	if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS)
 	{
 		// Toggle cursor for ImGui interaction
-		theWindow->cursorEnabled = !theWindow->cursorEnabled;
-		if (theWindow->cursorEnabled)
-		{
-			glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
-		}
-		else
-		{
-			glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
-		}
+		if (!theWindow->cursorEnabled || !theWindow->escapeBlocked) theWindow->setCursorEnabled(!theWindow->cursorEnabled);
 	}
 
-	if (key >= 0 && key <= 1024)
+	if (key >= 0 && key < 1024)
 	{
 		if (action == GLFW_PRESS)
 		{
@@ -186,9 +188,9 @@ void Window::handleMouse(GLFWwindow* window, double xPos, double yPos)
 		theWindow->mouseFirstMoved = false;
 	}
 
-	theWindow->xChange = xPos - theWindow->lastX;
+	theWindow->xChange += xPos - theWindow->lastX;
 	// try to avoid inverted Y movement
-	theWindow->yChange = theWindow->lastY - yPos;
+	theWindow->yChange += theWindow->lastY - yPos;
 
 	theWindow->lastX = xPos;
 	theWindow->lastY = yPos;

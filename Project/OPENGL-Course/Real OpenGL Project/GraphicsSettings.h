@@ -10,6 +10,16 @@ enum class SkyboxType {
 };
 
 struct GraphicsSettings {
+	// Resolution and frame rate (Rendering/RenderScale.h, Core/FramePacer.h)
+	float renderScale = 1.0f;       // The scene is drawn at this share of the shown width and height
+	float upscaleSharpness = 0.5f;  // Sharpening after scaling up (0-1)
+	bool dynamicResolution = false; // Scale down by itself while the target frame rate is missed
+	float minRenderScale = 0.6f;    // But never below this
+	int targetFps = 60;
+	bool vsync = true;
+	int frameLimit = 0;             // Frames per second at most (0: no limit)
+	int backgroundFps = 20;         // While another program is in front, not in Play mode (0: no limit)
+
 	// Level of detail by distance to the camera (Rendering/LODPolicy.h): LOD0, LOD1, LOD2 each end
 	// at their distance, then the impostor (trees). A stage switched off is skipped: the next one
 	// starts where the previous ends (LOD2 off: LOD1, then the impostor). The last stage in use

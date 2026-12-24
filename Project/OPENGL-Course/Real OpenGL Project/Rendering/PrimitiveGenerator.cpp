@@ -1,4 +1,6 @@
 #include "Rendering/PrimitiveGenerator.h"
+#include <memory>
+#include <mutex>
 #include <cmath>
 #include <vector>
 #include <map>
@@ -166,6 +168,14 @@ Mesh* PrimitiveGenerator::CreateSphere(unsigned int rings, unsigned int sectors)
 
 MeshData PrimitiveGenerator::GetIcosphereData(int subdivisions)
 {
+    // A solar system asks for the same sphere for every planet: the last one is kept
+    static std::mutex mutex;
+    static std::shared_ptr<const MeshData> last;
+    static int lastSubdivisions = -1;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (last && lastSubdivisions == subdivisions) return *last;
+    }
     MeshData data;
     
     // Phi = (1 + sqrt(5)) / 2
@@ -246,6 +256,9 @@ MeshData PrimitiveGenerator::GetIcosphereData(int subdivisions)
         data.AddTriangle(f.v1, f.v2, f.v3);
     }
 
+    std::lock_guard<std::mutex> lock(mutex);
+    last = std::make_shared<const MeshData>(data);
+    lastSubdivisions = subdivisions;
     return data;
 }
 

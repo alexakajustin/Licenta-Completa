@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <cstdio>
+#include <cstdint>
 
 // =====================================================================
 // UndoAction — Abstract base for all undoable operations
@@ -15,6 +16,8 @@ public:
 	virtual void Undo() = 0;
 	virtual void Redo() = 0;
 	virtual std::string GetDescription() const = 0;
+	virtual bool ChangesScene() const { return true; }	// False: nothing the scene file holds
+	uint64_t id = 0;	// Given by the UndoManager
 };
 
 // =====================================================================
@@ -32,12 +35,15 @@ public:
 		// Adding a new action invalidates the redo history
 		redoStack.clear();
 
+		action->id = ++lastId;
+		revision++;
 		undoStack.push_back(std::move(action));
 		printf("[UndoManager] Pushed: %s (Stack: %d)\n",
 			undoStack.back()->GetDescription().c_str(), (int)undoStack.size());
 
 		// Enforce max stack size
 		while ((int)undoStack.size() > maxStackSize) {
+			if (undoStack.front()->ChangesScene()) forgotten = undoStack.front()->id;
 			undoStack.erase(undoStack.begin());
 		}
 	}
@@ -75,7 +81,15 @@ public:
 	{
 		undoStack.clear();
 		redoStack.clear();
+		forgotten = 0;
+		MarkSaved();
 	}
+
+	// Whether the scene differs from its file: undoing back to the saved state makes it clean again
+	bool IsDirty() const { return touched || LastSceneEdit() != saved; }
+	void MarkSaved() { touched = false; saved = LastSceneEdit(); }
+	uint64_t Revision() const { return revision; }	// Another number after every change
+	void MarkDirty() { touched = true; revision++; }	// A change that has no undo step (a graph ran)
 
 	int GetUndoCount() const { return (int)undoStack.size(); }
 	int GetRedoCount() const { return (int)redoStack.size(); }
@@ -88,6 +102,13 @@ public:
 	}
 
 private:
+	uint64_t LastSceneEdit() const
+	{
+		for (auto it = undoStack.rbegin(); it != undoStack.rend(); ++it) if ((*it)->ChangesScene()) return (*it)->id;
+		return forgotten;
+	}
+	uint64_t revision = 1, lastId = 0, saved = 0, forgotten = 0;
+	bool touched = false;
 	std::vector<std::unique_ptr<UndoAction>> undoStack;
 	std::vector<std::unique_ptr<UndoAction>> redoStack;
 	int maxStackSize = 100;

@@ -229,7 +229,9 @@ CreateObjectAction::CreateObjectAction(SceneManager* scene,
 		auto& objects = scene->GetObjects();
 		auto it = std::find(objects.begin(), objects.end(), obj);
 		int idx = (it != objects.end()) ? (int)(it - objects.begin()) : -1;
-		entries.push_back({ obj, idx });
+		GameObject* parent = obj->GetParent();
+		if (std::find(createdObjects.begin(), createdObjects.end(), parent) != createdObjects.end()) parent = nullptr;
+		entries.push_back({ obj, idx, parent });
 	}
 }
 
@@ -258,6 +260,7 @@ void CreateObjectAction::Undo()
 			int idx = (int)(it - objects.begin());
 			scene->RemoveObjectRaw(idx);
 		}
+		if (entry.parent) entry.parent->RemoveChild(entry.object);
 	}
 
 	scene->ClearSelection();
@@ -271,6 +274,7 @@ void CreateObjectAction::Redo()
 	for (auto& entry : entries) {
 		if (!entry.object) continue;
 		scene->InsertObjectAt(entry.object, entry.index);
+		if (entry.parent) entry.parent->AddChild(entry.object);
 	}
 
 	// Select the re-created objects

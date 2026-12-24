@@ -16,24 +16,40 @@ InputHandler::~InputHandler()
 {
 }
 
-void InputHandler::UpdateCamera(Window& window, Camera& camera, GLfloat deltaTime)
+void InputHandler::UpdateCamera(Window& window, Camera& camera, GLfloat deltaTime, const EditorUI& editorUI, bool busy)
 {
+	const bool* buttons = window.getMouseButtons();
+	const bool hovered = editorUI.IsViewportHovered() && window.isCursorEnabled() && !busy;
+	const bool alt = ImGui::GetIO().KeyAlt;
+
+	// What a press over the scene starts lasts until its button is released
+	if (cameraDrag == CameraDrag::None && hovered) {
+		if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) { cameraDrag = CameraDrag::Look; window.setCursorEnabled(false); }
+		else if (ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) cameraDrag = CameraDrag::Pan;
+		else if (alt && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) cameraDrag = CameraDrag::Orbit;
+	}
+	const int held = cameraDrag == CameraDrag::Look ? GLFW_MOUSE_BUTTON_RIGHT : cameraDrag == CameraDrag::Pan ? GLFW_MOUSE_BUTTON_MIDDLE : GLFW_MOUSE_BUTTON_LEFT;
+	if (cameraDrag != CameraDrag::None && !buttons[held]) {
+		if (cameraDrag == CameraDrag::Look) window.setCursorEnabled(true);
+		cameraDrag = CameraDrag::None;
+	}
+
+	const float x = window.getXChange(), y = window.getYChange();
+	const float scroll = ImGui::GetIO().MouseWheel;
 	if (!window.isCursorEnabled())
 	{
 		// FPS camera mode
 		camera.keyControl(window.getKeys(), deltaTime);
-		camera.mouseControl(window.getXChange(), window.getYChange());
-
-		float scroll = ImGui::GetIO().MouseWheel;
-		if (scroll != 0.0f)
-		{
-			camera.scrollControl(scroll);
-		}
+		camera.mouseControl(x, y);
+		if (scroll != 0.0f) camera.scrollControl(scroll);
 	}
+	else if (cameraDrag == CameraDrag::Pan) camera.Pan(x, y, editorUI.GetViewportSize().y);
+	else if (cameraDrag == CameraDrag::Orbit) camera.Orbit(x, y);
+	else if (hovered && scroll != 0.0f) camera.Dolly(scroll);
 }
 
 void InputHandler::UpdateEditor(Window& window, Camera& camera, SceneManager& scene,
-								const glm::mat4& projection, const EditorUI& editorUI, GLuint viewportFBO)
+								const glm::mat4& projection, const EditorUI& editorUI, GLuint viewportFBO, glm::ivec2 depthSize)
 {
 	if (!window.isCursorEnabled())
 	{
@@ -44,6 +60,14 @@ void InputHandler::UpdateEditor(Window& window, Camera& camera, SceneManager& sc
 		boxSelecting = false;
 		boxDragStarted = false;
 		scene.SetBoxSelecting(false);
+		return;
+	}
+
+	if (cameraDrag == CameraDrag::Orbit)
+	{
+		// The left button turns the camera: it does not pick
+		scene.UpdateGizmoHover(0, 0, false);
+		lastLMBState = true;
 		return;
 	}
 
@@ -61,6 +85,9 @@ void InputHandler::UpdateEditor(Window& window, Camera& camera, SceneManager& sc
 	// Esc during a gizmo drag: everything goes back where it was
 	if (scene.GetActiveDragAxis() != 0 && glfwGetKey(window.getWindow(), GLFW_KEY_ESCAPE) == GLFW_PRESS)
 		scene.CancelGizmoDrag();
+
+	// The press that ended an orbit is not a click
+	if (!currentLMB && !boxDragStarted && !boxSelecting && scene.GetActiveDragAxis() == 0) lastLMBState = false;
 
 	// We only want to interact if we are hovering the viewport OR already dragging a gizmo/box
 	bool isDraggingGizmo = (scene.GetActiveDragAxis() != 0);
@@ -97,7 +124,7 @@ void InputHandler::UpdateEditor(Window& window, Camera& camera, SceneManager& sc
 		// This prevents selecting a single object before box select can start
 		scene.HandleMousePress(GLFW_MOUSE_BUTTON_LEFT, GLFW_PRESS,
 			relativeX, relativeY, projection, view,
-			camera.getCameraPosition(), vSize.x, vSize.y);
+			camera.getCameraPosition(), vSize.x, vSize.y, ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyShift);
 
 		// If we grabbed a gizmo, don't start box select tracking
 		if (scene.GetActiveDragAxis() == 0 && vHovered) {
@@ -144,7 +171,7 @@ void InputHandler::UpdateEditor(Window& window, Camera& camera, SceneManager& sc
 			bool shiftHeld = glfwGetKey(window.getWindow(), GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
 							 glfwGetKey(window.getWindow(), GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
 
-			scene.BoxSelect(rectMin, rectMax, projection, view, vSize.x, vSize.y, shiftHeld, viewportFBO);
+			scene.BoxSelect(rectMin, rectMax, projection, view, vSize.x, vSize.y, shiftHeld, viewportFBO, depthSize);
 
 			boxSelecting = false;
 			boxDragStarted = false;

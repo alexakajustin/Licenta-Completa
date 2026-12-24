@@ -33,7 +33,15 @@ void main()
     // Slices crossed so far (quadratic distribution); texel z = result after z + 1 slices
     float slices = sqrt(viewDepth / fogRange) * float(gridDepth);
     float coord = (max(slices, 1.0) - 0.5) / float(gridDepth);
-    vec4 fog = texture(integratedVolume, vec3(TexCoord, coord));
+    // Shafts between leaves are finer than the grid: a soft filter over the froxels around (and at
+    // least 1/240 of the screen's width, so a 4K picture is not grainier than a 1080p one). All at the
+    // pixel's own depth: fog never leaks from behind an edge
+    vec2 grid = vec2(textureSize(integratedVolume, 0).xy);
+    vec2 spread = max(vec2(1.0), grid.x / 240.0) / grid;
+    vec4 fog = vec4(0.0);
+    for (int y = -1; y <= 1; y++)
+        for (int x = -1; x <= 1; x++)
+            fog += texture(integratedVolume, vec3(TexCoord + vec2(x, y) * spread, coord)) * float((2 - abs(x)) * (2 - abs(y))) / 16.0;
     // Inside the first slice: only part of it lies in front of the surface
     if (slices < 1.0) {
         fog.rgb *= slices;

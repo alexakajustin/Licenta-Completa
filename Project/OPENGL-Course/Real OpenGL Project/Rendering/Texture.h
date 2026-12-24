@@ -2,8 +2,10 @@
 #include <GL/glew.h>
 
 #include <string.h>
+#include <vector>
 
 #include "CommonValues.h"
+#include "Rendering/StagingBuffer.h"
 
 class Texture
 {
@@ -21,8 +23,17 @@ public:
 	bool LoadTextureFromData(unsigned char* texData, int w, int h, int bitD);
 	bool LoadFromMemory(const unsigned char* compressedData, int dataSize); // For embedded GLB textures
 	
+	// The two halves of LoadTexture: decoding (any thread) and the upload
 	bool LoadTextureCPU();
 	bool LoadTextureGPU();
+	// The same for LoadTextureGrayscale
+	bool LoadTextureGrayscaleCPU();
+	bool LoadTextureGrayscaleGPU();
+	// Between the two, any thread: moves the decoded pixels into the staging buffer, from which the
+	// GPU copies them itself. Without room there they stay where they are
+	void Stage(StagingBuffer& staging);
+	// Decoded pixels waiting for the upload
+	size_t GetCPUBytes() const { return rawData ? (size_t)width * height * bitDepth + cutoutMips.size() : 0; }
 	void UseTexture();
 	void UseNormalMap();
 	void UseTextureOnUnit(GLenum unit);
@@ -40,12 +51,19 @@ public:
 	~Texture();
 private:
 	void DetectCutoutAlpha(); // Scans rawData (RGBA8) and sets hasCutoutAlpha
+	// Creates the texture. 'pixels' (level 0) and 'mips' (cutout textures: the levels after it) are
+	// offsets if a staging buffer is bound
+	bool Upload(const unsigned char* pixels, const unsigned char* mips);
+	void FreeCPUData();
 
 	GLuint textureID;
 	int width, height, bitDepth;
 	char* fileLocation;
 	unsigned char* rawData = nullptr;
+	std::vector<unsigned char> cutoutMips; // Levels 1, 2... of an alpha-tested texture, one after the other
 	bool hasCutoutAlpha = false;
+	StagingBuffer* staging = nullptr;	// Holds the pixels instead of rawData, in stagingBlock
+	StagingBuffer::Block stagingBlock;
 };
 
 // Tells shader.frag whether the current draw is alpha-tested foliage (thin, translucent leaf

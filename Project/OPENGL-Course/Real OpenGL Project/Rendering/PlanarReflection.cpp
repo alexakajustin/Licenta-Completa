@@ -10,68 +10,95 @@
 
 namespace {
 	const float OVERSCAN = 1.08f;			// The mirror's view, wider than the camera's by this
-	const int VISIBILITY_GRACE = 12;		// Frames the queries get before water in view counts as hidden
+	const int VISIBILITY_GRACE = 90;		// Frames without a visible pixel of water before it is left out
+	const float FADE_OVER = 0.5f;			// Seconds from one water's mirror to the next one's
+	const float FADE_IN = 0.3f;
+	const int ARRIVING = 10;				// Frames after water turns into view in which its votes count at once
+	const int SETTLE = 3;					// Frames of a new mirror's history before it starts to show
 }
 
 PlanarReflection::~PlanarReflection() { /* GL objects go with Shutdown(), while the context lives */ }
+
+void PlanarReflection::Release(Image& image)
+{
+	if (image.fbo) glDeleteFramebuffers(1, &image.fbo);
+	if (image.distanceFbo) glDeleteFramebuffers(1, &image.distanceFbo);
+	if (image.colour) glDeleteTextures(1, &image.colour);
+	if (image.depth) glDeleteTextures(1, &image.depth);
+	image = Image();
+}
 
 void PlanarReflection::Shutdown()
 {
 	if (loaded) taa.Shutdown();
 	loaded = false;
-	if (fbo) glDeleteFramebuffers(1, &fbo);
-	if (distanceFbo) glDeleteFramebuffers(1, &distanceFbo);
+	for (Image& image : images) Release(image);
 	if (emptyVao) glDeleteVertexArrays(1, &emptyVao);
-	if (colour) glDeleteTextures(1, &colour);
-	if (depth) glDeleteTextures(1, &depth);
-	fbo = colour = depth = distanceFbo = emptyVao = 0;
-	targetWidth = targetHeight = 0;
+	emptyVao = 0;
 	active = false;
+}
+
+void PlanarReflection::InvalidateHistory()
+{
+	taa.Invalidate();
+	level.Reset();
+	waterWasInView = false;
+	images[0].frames = images[1].frames = 0;
+	blend = presence = 1.0f;
 }
 
 bool PlanarReflection::Update(SceneManager& scene, const glm::vec3& cameraPos, const glm::mat4& projection, const glm::mat4& view, float deltaTime)
 {
 	active = false;
 	plane = glm::vec4(0.0f, 1.0f, 0.0f, 1.0e9f);
+	const float dt = std::max(deltaTime, 0.0f);
 
 	const Frustum frustum = Frustum::CreateFrustumFromMatrix(projection * view);
 	const bool inView = scene.IsWaterInFrustum(frustum);
 	framesSinceInView = inView && waterWasInView ? std::min(framesSinceInView + 1, 1 << 20) : 0;
 	waterWasInView = inView;
-	if (!inView) return false;
 	// Behind a hill or the trees: in the view but not one pixel drawn over the last frames
-	if (framesSinceInView > VISIBILITY_GRACE && scene.GetWaterHiddenFrames() > VISIBILITY_GRACE) return false;
-
-	// The mirror lies on the water nearest the camera, the lake's or a river's own height, tilted
-	// along a river's slope (level, it lay under the water upstream: the riverbed above it got
-	// mirrored, the reflection went dark facing upstream only). Smoothed against vertex-to-vertex
-	// steps (the same at any frame rate); a jump to other water snaps
-	float height;
-	glm::vec2 slope;
-	if (!scene.FindReflectionWaterSurface(cameraPos, height, slope)) return false;
-	if (std::abs(height - smoothedHeight) > 2.0f) {
-		smoothedHeight = height;
-		smoothedSlope = slope;
-	} else {
-		const float k = 1.0f - std::exp(-std::max(deltaTime, 0.0f) * 13.0f);
-		smoothedHeight = glm::mix(smoothedHeight, height, k);
-		smoothedSlope = glm::mix(smoothedSlope, slope, k);
+	const bool hidden = framesSinceInView > VISIBILITY_GRACE && scene.GetWaterHiddenFrames() > VISIBILITY_GRACE;
+	if (!inView || hidden) {
+		if (images[0].frames + images[1].frames > 0) taa.Invalidate();
+		images[0].frames = images[1].frames = 0;
+		blend = 1.0f;
+		// Water that turns into view is mirrored from its first frame; behind a tree some of it may
+		// already show by the time the queries tell: that mirror fades in
+		presence = inView ? 0.0f : 1.0f;
+		return false;
 	}
-	plane = Renderer::WaterPlane(smoothedHeight, smoothedSlope, glm::vec2(cameraPos.x, cameraPos.z));
+
+	// Until the water's own pixels have voted: the water nearest the camera
+	if (!level.Valid()) {
+		float height;
+		if (!scene.FindNearestWater(cameraPos, height)) return false;
+		level.Start(height);
+	}
+	const bool arriving = framesSinceInView < ARRIVING;
+	if (level.Update(scene.GetWaterVotes(), cameraPos.y, dt, blend < 1.0f, arriving)) {
+		taa.Invalidate();
+		if (!arriving && images[now].frames >= SETTLE && presence > 0.0f) {	// Something to fade from
+			now ^= 1;
+			blend = 0.0f;
+		}
+		images[now].frames = 0;
+	}
+	if (blend < 1.0f && images[now].frames >= SETTLE) blend = std::min(blend + dt / FADE_OVER, 1.0f);
+	presence = std::min(presence + dt / FADE_IN, 1.0f);
+	plane = Renderer::WaterPlane(level.Get(), glm::vec2(0.0f), glm::vec2(cameraPos.x, cameraPos.z));
 	active = true;
 	return true;
 }
 
-void PlanarReflection::Allocate(int width, int height)
+void PlanarReflection::Allocate(Image& image, int width, int height)
 {
-	if (fbo && width == targetWidth && height == targetHeight) return;
-	if (colour) glDeleteTextures(1, &colour);
-	if (depth) glDeleteTextures(1, &depth);
-	if (!fbo) glGenFramebuffers(1, &fbo);
+	if (image.fbo && width == image.width && height == image.height) return;
+	Release(image);
 	const int levels = std::min(6, 1 + (int)std::floor(std::log2((float)std::max(width, height))));
 
-	glGenTextures(1, &colour);
-	glBindTexture(GL_TEXTURE_2D, colour);
+	glGenTextures(1, &image.colour);
+	glBindTexture(GL_TEXTURE_2D, image.colour);
 	glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA16F, width, height);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
@@ -79,8 +106,8 @@ void PlanarReflection::Allocate(int width, int height)
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 8.0f);
 
-	glGenTextures(1, &depth);
-	glBindTexture(GL_TEXTURE_2D, depth);
+	glGenTextures(1, &image.depth);
+	glBindTexture(GL_TEXTURE_2D, image.depth);
 	glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT32F, width, height);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -88,25 +115,26 @@ void PlanarReflection::Allocate(int width, int height)
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	glBindTexture(GL_TEXTURE_2D, 0);
 
-	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colour, 0);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, depth, 0);
+	glGenFramebuffers(1, &image.fbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, image.fbo);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image.colour, 0);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, image.depth, 0);
 	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
 		printf("[PlanarReflection] Framebuffer not complete!\n");
 
-	if (!distanceFbo) glGenFramebuffers(1, &distanceFbo);
-	glBindFramebuffer(GL_FRAMEBUFFER, distanceFbo);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colour, 0);
-	targetWidth = width;
-	targetHeight = height;
+	glGenFramebuffers(1, &image.distanceFbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, image.distanceFbo);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image.colour, 0);
+	image.width = width;
+	image.height = height;
 }
 
 // How far each texel of the mirror is, into its alpha (before the mips are made)
-void PlanarReflection::StoreDistance(const glm::mat4& projection)
+void PlanarReflection::StoreDistance(const Image& image, const glm::mat4& projection)
 {
 	if (!emptyVao) glGenVertexArrays(1, &emptyVao);
-	glBindFramebuffer(GL_FRAMEBUFFER, distanceFbo);
-	glViewport(0, 0, targetWidth, targetHeight);
+	glBindFramebuffer(GL_FRAMEBUFFER, image.distanceFbo);
+	glViewport(0, 0, image.width, image.height);
 	glDisable(GL_DEPTH_TEST);
 	glDisable(GL_BLEND);
 	glDisable(GL_CULL_FACE);
@@ -116,7 +144,7 @@ void PlanarReflection::StoreDistance(const glm::mat4& projection)
 	glUniform1i(glGetUniformLocation(id, "mirrorDepth"), 0);
 	glUniform2f(glGetUniformLocation(id, "depthToView"), projection[3][2], projection[2][2]);
 	glActiveTexture(GL_TEXTURE0);
-	glBindTexture(GL_TEXTURE_2D, depth);
+	glBindTexture(GL_TEXTURE_2D, image.depth);
 	glBindVertexArray(emptyVao);
 	glDrawArrays(GL_TRIANGLES, 0, 3);
 	glBindVertexArray(0);
@@ -139,7 +167,9 @@ void PlanarReflection::Render(SceneManager& scene, const glm::mat4& projection, 
 		taa.Init();
 		loaded = true;
 	}
-	Allocate(width, height);
+	Image& image = images[now];
+	if (image.width != width || image.height != height) image.frames = 0;
+	Allocate(image, width, height);
 
 	glm::mat4 wide = projection;
 	wide[0][0] /= OVERSCAN;
@@ -147,24 +177,29 @@ void PlanarReflection::Render(SceneManager& scene, const glm::mat4& projection, 
 	const glm::mat4 mirroredView = view * Renderer::MirrorMatrix(plane);
 	const glm::mat4 jittered = taa.BeginFrame(wide, mirroredView, width, height, true, 0);
 
-	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, image.fbo);
 	glViewport(0, 0, width, height);
 	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
 	glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-	drawSky(fbo, width, height, wide, mirroredView);
+	drawSky(image.fbo, width, height, wide, mirroredView);
 
-	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+	glBindFramebuffer(GL_FRAMEBUFFER, image.fbo);
 	drawScene(jittered, width, height);
-	StoreDistance(jittered);
-	if (GLuint resolved = taa.Resolve(colour, depth, width, height, renderQuad, true))
-		glCopyImageSubData(resolved, GL_TEXTURE_2D, 0, 0, 0, 0, colour, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
+	StoreDistance(image, jittered);
+	if (GLuint resolved = taa.Resolve(image.colour, image.depth, width, height, renderQuad, true))
+		glCopyImageSubData(resolved, GL_TEXTURE_2D, 0, 0, 0, 0, image.colour, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1);
 	if (viewFrameBlock) glBindBufferBase(GL_UNIFORM_BUFFER, FRAME_UBO_BINDING, (GLuint)viewFrameBlock);
 
-	glBindTexture(GL_TEXTURE_2D, colour);
+	glBindTexture(GL_TEXTURE_2D, image.colour);
 	glGenerateMipmap(GL_TEXTURE_2D);
 	glBindTexture(GL_TEXTURE_2D, 0);
 
 	// The water looks its rays up with the camera this was drawn with. The points it looks up are
 	// mirrored across the plane, so it is the plain view, not the mirrored one
-	scene.SetPlanarReflection(depth, plane, wide * view);
+	image.plane = plane;
+	image.viewProj = wide * view;
+	image.frames = std::min(image.frames + 1, 1 << 20);
+	const Image& before = images[now ^ 1];
+	scene.SetPlanarReflection({ image.colour, image.plane, image.viewProj }, { before.colour, before.plane, before.viewProj },
+		before.colour ? blend : 1.0f, presence);
 }

@@ -156,6 +156,7 @@ private:
 	struct CreatedEntry {
 		GameObject* object;
 		int index; // Captured after creation
+		GameObject* parent = nullptr; // When it is not one of the created ones
 	};
 	std::vector<CreatedEntry> entries;
 	bool ownsObjects; // True when objects are NOT in the scene

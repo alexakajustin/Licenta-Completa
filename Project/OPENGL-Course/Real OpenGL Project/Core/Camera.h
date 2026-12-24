@@ -121,6 +121,14 @@ public:
 	 * @param distance Distance offset from the target.
 	 */
 	void SetPositionAndLookAt(glm::vec3 targetPos, float distance = 5.0f);
+
+	// The editor's ways to move besides flying. The pivot is a point ahead: what was framed last,
+	// what is orbited and approached
+	void Frame(glm::vec3 target, float distance);	// Keeps the angle
+	void Orbit(GLfloat xChange, GLfloat yChange);
+	void Pan(GLfloat xChange, GLfloat yChange, float viewportHeight);
+	void Dolly(GLfloat steps);
+	float GetPivotDistance() const { return pivotDistance; }
 	
 	/**
 	 * @brief Recalculates coordinate basis vectors (front, right, up) from Euler angles.
@@ -133,6 +141,7 @@ private:
 	glm::vec3 up;
 	glm::vec3 right;
 	glm::vec3 worldUp;
+	float pivotDistance = 10.0f;
 
 	// left and right
 	GLfloat yaw;

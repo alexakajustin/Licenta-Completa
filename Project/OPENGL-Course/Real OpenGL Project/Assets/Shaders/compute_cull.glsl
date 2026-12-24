@@ -56,7 +56,7 @@ layout(std430, binding = 7) buffer VisibilityBuffer { uint visibility[]; };
 
 // --- Pass ---
 uniform vec4  frustumPlanes[6];    ///< Normalised planes of the pass, inside where dot(n, p) + d >= 0
-uniform int   useSphereCull;       ///< Omni shadows: distance to lightPos instead of the frustum
+uniform int   useSphereCull;       ///< Omni shadows: distance to lightPos as well as the frustum
 uniform vec3  lightPos;
 uniform uint  totalInstances;      ///< Instances in this dispatch
 uniform uint  instanceOffset;      ///< Chunked dispatches: global index of this chunk's first instance
@@ -191,13 +191,9 @@ void main()
     bool visible = dist <= maxDrawDistance && radius * 2.0 >= minCasterSize;
 
     if (visible) {
-        if (useSphereCull == 1) {
-            visible = distance(center, lightPos) - radius <= maxDrawDistance;
-        } else {
-            for (int p = 0; p < 6; p++) {
-                if (dot(frustumPlanes[p].xyz, center) + frustumPlanes[p].w < -radius) { visible = false; break; }
-            }
-        }
+        if (useSphereCull == 1) visible = distance(center, lightPos) - radius <= maxDrawDistance;
+        for (int p = 0; p < 6 && visible; p++)
+            if (dot(frustumPlanes[p].xyz, center) + frustumPlanes[p].w < -radius) visible = false;
     }
     if (visible && useHiZ == 1 && OccludedByHiZ(center, radius)) visible = false;
 

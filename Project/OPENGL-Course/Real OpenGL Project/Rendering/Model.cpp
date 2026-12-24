@@ -1,5 +1,14 @@
 #include "Rendering/Model.h"
+#include "Core/ParallelLoad.h"
+#include "Core/GpuDispatch.h"
+#include "Rendering/MeshUpload.h"
+#include "Rendering/StagingBuffer.h"
+#include "Rendering/TextureCache.h"
 #include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <fstream>
+#include <memory>
 
 #include <assimp/Exporter.hpp>
 #include <assimp/ProgressHandler.hpp>
@@ -24,8 +33,41 @@ Model::Model()
 {
 }
 
+unsigned int Model::PeekMeshCount(const std::string& fileName)
+{
+	// Assimp's binary dump: 512 bytes of header, then the scene chunk (its id, its size, the
+	// scene's flags, the number of meshes...)
+	FILE* file = nullptr;
+	if (fopen_s(&file, (fileName + ".assbin").c_str(), "rb") != 0 || !file) return 0;
+	unsigned char data[512 + 16] = {};
+	const bool read = fread(data, 1, sizeof(data), file) == sizeof(data);
+	fclose(file);
+	uint32_t scene[4];
+	std::memcpy(scene, data + 512, sizeof(scene));
+	uint16_t compressed = 0;
+	std::memcpy(&compressed, data + 62, sizeof(compressed));
+	const uint32_t sceneChunk = 0x1239;
+	if (!read || std::memcmp(data, "ASSIMP.binary-dump.", 19) != 0 || compressed || scene[0] != sceneChunk) return 0;
+	return scene[3];
+}
+
+// Assimp reads its dump number by number, each a call into the file system: from memory that is
+// several times faster
+static const aiScene* ReadBinaryCache(Assimp::Importer& importer, const std::string& path)
+{
+	std::ifstream in(path, std::ios::binary | std::ios::ate);
+	const std::streamoff size = in ? (std::streamoff)in.tellg() : 0;
+	if (size <= 0) return nullptr;
+	in.seekg(0);
+	std::unique_ptr<char[]> bytes(new char[(size_t)size]);	// (not zeroed first)
+	if (!in.read(bytes.get(), size)) return nullptr;
+	return importer.ReadFileFromMemory(bytes.get(), (size_t)size, 0, "assbin");
+}
+
 void Model::LoadModelCPU(const std::string& fileName)
 {
+	const auto start = std::chrono::steady_clock::now();
+	auto seconds = [&] { return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(); };
 	this->filePath = fileName;
 	minBound = glm::vec3(1e10);
 	maxBound = glm::vec3(-1e10);
@@ -39,7 +81,7 @@ void Model::LoadModelCPU(const std::string& fileName)
 	// Try loading binary cache first (insanely fast)
 	if (std::filesystem::exists(cachePath)) {
 		printf("[Assimp] Loading from ultra-fast binary cache: %s\n", cachePath.c_str());
-		scene = importer.ReadFile(cachePath, 0); // No post-processing needed, already baked!
+		scene = ReadBinaryCache(importer, cachePath); // No post-processing needed, already baked!
 		if (scene) SetLoadProgress(0.5f);
 	}
 
@@ -62,13 +104,39 @@ void Model::LoadModelCPU(const std::string& fileName)
 		return;
 	}
 
+	const double readTime = seconds();
+
 	// start from first node
 	LoadNode(scene->mRootNode, scene);
+	if (const std::shared_ptr<StagingBuffer> staging = StagingBuffer::Current()) UploadMeshes(*staging);
+	const double meshTime = seconds();
 
 	// LoadMaterials now only prepares the paths, loading happens in GPU phase or deferred
 	LoadMaterials(scene);
+	printf("[Model] %s: file %.2f s, %zu meshes %.2f s, %u materials and their textures %.2f s\n", fileName.c_str(),
+		readTime, loadedMeshes.size(), meshTime - readTime, scene->mNumMaterials, seconds() - meshTime);
 
 	isCPUReady = true;
+}
+
+void Model::UploadMeshes(StagingBuffer& staging)
+{
+	std::vector<MeshUpload> uploads(loadedMeshes.size());
+	std::vector<size_t> staged;
+	ParallelLoad::Work work;
+	work.load = [&](size_t i) { return uploads[i].Stage(loadedMeshes[i].data, staging); };
+	work.finish = [&](size_t i) { staged.push_back(i); };
+	work.meanwhile = [&](size_t) {
+		if (staged.empty()) return;
+		GpuDispatch::Run([&] {
+			for (size_t i : staged) {
+				LoadedMesh& loaded = loadedMeshes[i];
+				loaded.mesh = uploads[i].Finish(loaded.data, loaded.min, loaded.max);
+			}
+		});
+		staged.clear();
+	};
+	ParallelLoad::Run(loadedMeshes.size(), work);
 }
 
 void Model::LoadModelGPU()
@@ -79,37 +147,19 @@ void Model::LoadModelGPU()
 		return;
 	}
 
-	for (auto& im : intermediateMeshes)
+	for (LoadedMesh& loaded : loadedMeshes)
 	{
-		Mesh* newMesh = new Mesh();
-		newMesh->CreateMesh(&im.vertices[0], &im.indices[0], (unsigned int)im.vertices.size(), (unsigned int)im.indices.size());
-		
-		// Set bounds from CPU data
-		glm::vec3 min(1e10f), max(-1e10f);
-		for (size_t v = 0; v < im.vertices.size() / 14; v++) {
-			glm::vec3 p(im.vertices[v * 14], im.vertices[v * 14 + 1], im.vertices[v * 14 + 2]);
-			min = glm::min(min, p);
-			max = glm::max(max, p);
-		}
-		newMesh->SetBounds(min, max);
+		// (an empty mesh keeps its place: names and materials go by index)
+		Mesh* newMesh = loaded.mesh ? loaded.mesh : loaded.data.ToMesh(loaded.min, loaded.max);
+		if (!newMesh) newMesh = new Mesh();
 		newMesh->AddRef(); // Model claims ownership reference
 
 		meshList.push_back(newMesh);
-		meshNames.push_back(im.name);
-		meshToTex.push_back(im.materialIndex);
-
-		MeshData md;
-		md.vertices = im.vertices;
-		md.indices = im.indices;
-		meshDataList.push_back(md);
+		meshNames.push_back(std::move(loaded.name));
+		meshToTex.push_back(loaded.materialIndex);
+		meshDataList.push_back(std::move(loaded.data));
 	}
 
-	// Load textures (GPU side)
-	for (size_t ti = 0; ti < textureList.size(); ti++) {
-		if (textureList[ti]) {
-			textureList[ti]->LoadTextureGPU();
-		}
-	}
 	// Fallback: replace any texture that failed to load with plain.png
 	static Texture* plainFallback = nullptr;
 	for (size_t ti = 0; ti < textureList.size(); ti++) {
@@ -124,11 +174,7 @@ void Model::LoadModelGPU()
 			printf("[Model GPU] Texture[%d] replaced with plain.png fallback (GPU ID: %u)\n", (int)ti, plainFallback->GetTextureID());
 		}
 	}
-	for (auto* tex : normalMapList) {
-		if (tex) tex->LoadTextureGPU();
-	}
-
-	intermediateMeshes.clear();
+	std::vector<LoadedMesh>().swap(loadedMeshes);
 	isGPUReady = true;
 }
 
@@ -151,62 +197,56 @@ void Model::LoadNode(aiNode* node, const aiScene* scene)
 
 void Model::LoadMesh(aiMesh* mesh, const aiScene* scene, const std::string& fallbackName)
 {
-	std::vector<GLfloat> vertices;
-	std::vector<unsigned int> indices;
+	MeshData data;
+	data.vertices.resize((size_t)mesh->mNumVertices * 14);
+	glm::vec3 meshMin(1e10f), meshMax(-1e10f);
 
-	// add vertices
-	for (size_t i = 0; i < mesh->mNumVertices; i++)
+	// Position, texture coordinates, normal, tangent, bitangent
+	GLfloat* out = data.vertices.data();
+	const aiVector3D zero(0.0f, 0.0f, 0.0f);
+	for (unsigned int i = 0; i < mesh->mNumVertices; i++, out += 14)
 	{
-		// x y z positions
-		vertices.insert(vertices.end(), { mesh->mVertices[i].x, mesh->mVertices[i].y, mesh->mVertices[i].z });
-		
-		// Update bounds
-		minBound.x = std::min(minBound.x, mesh->mVertices[i].x);
-		minBound.y = std::min(minBound.y, mesh->mVertices[i].y);
-		minBound.z = std::min(minBound.z, mesh->mVertices[i].z);
-		maxBound.x = std::max(maxBound.x, mesh->mVertices[i].x);
-		maxBound.y = std::max(maxBound.y, mesh->mVertices[i].y);
-		maxBound.z = std::max(maxBound.z, mesh->mVertices[i].z);
+		const aiVector3D& p = mesh->mVertices[i];
+		const aiVector3D& uv = mesh->mTextureCoords[0] ? mesh->mTextureCoords[0][i] : zero;
+		const aiVector3D& n = mesh->mNormals ? mesh->mNormals[i] : zero;
+		const aiVector3D& t = mesh->mTangents ? mesh->mTangents[i] : zero;
+		const aiVector3D& bt = mesh->mBitangents ? mesh->mBitangents[i] : zero;
+		const GLfloat vertex[14] = { p.x, p.y, p.z, uv.x, uv.y, n.x, n.y, n.z, t.x, t.y, t.z, bt.x, bt.y, bt.z };
+		std::copy(vertex, vertex + 14, out);
 
-		// u v texture coordinates 
-		if (mesh->mTextureCoords[0])
-		{
-			vertices.insert(vertices.end(), { mesh->mTextureCoords[0][i].x, mesh->mTextureCoords[0][i].y });
-		}
-		else
-		{
-			vertices.insert(vertices.end(), { 0.0f, 0.0f });
-		}
+		const glm::vec3 position(p.x, p.y, p.z);
+		meshMin = glm::min(meshMin, position);
+		meshMax = glm::max(meshMax, position);
+	}
+	minBound = glm::min(minBound, meshMin);
+	maxBound = glm::max(maxBound, meshMax);
 
-		// normals
-		vertices.insert(vertices.end(), { mesh->mNormals[i].x, mesh->mNormals[i].y, mesh->mNormals[i].z });
-
-		if (mesh->mTangents)
-			vertices.insert(vertices.end(), { mesh->mTangents[i].x, mesh->mTangents[i].y, mesh->mTangents[i].z });
-		else
-			vertices.insert(vertices.end(), { 0.0f, 0.0f, 0.0f });
-
-		if (mesh->mBitangents)
-			vertices.insert(vertices.end(), { mesh->mBitangents[i].x, mesh->mBitangents[i].y, mesh->mBitangents[i].z });
-		else
-			vertices.insert(vertices.end(), { 0.0f, 0.0f, 0.0f });
+	data.indices.reserve((size_t)mesh->mNumFaces * 3);
+	for (unsigned int i = 0; i < mesh->mNumFaces; i++)
+	{
+		const aiFace& face = mesh->mFaces[i];
+		data.indices.insert(data.indices.end(), face.mIndices, face.mIndices + face.mNumIndices);
 	}
 
-	for (size_t i = 0; i < mesh->mNumFaces; i++)
-	{
-		aiFace face = mesh->mFaces[i];
-		for (size_t j = 0; j < face.mNumIndices; j++)
-			indices.push_back(face.mIndices[j]);
-	}
-
-	std::string name = mesh->mName.length > 0 ? std::string(mesh->mName.C_Str()) : fallbackName;
-	intermediateMeshes.push_back({ vertices, indices, mesh->mMaterialIndex, name });
+	loadedMeshes.push_back({ std::move(data), meshMin, meshMax, mesh->mMaterialIndex,
+		mesh->mName.length > 0 ? std::string(mesh->mName.C_Str()) : fallbackName });
 }
 
 static std::map<std::string, std::string> s_globalTexturePathCache;
 static std::map<std::string, std::string> s_globalTextureBaseNameCache;
 static std::mutex s_globalTexturePathCacheMutex;
 static bool s_globalTexturePathCacheBuilt = false;
+
+// The picture formats the texture loader reads. Without this, a name guessed from the model's own
+// ("scene.png") found the model's other files ("scene.mtl") by their common base name
+static bool IsPictureFile(const std::string& lowerFilename)
+{
+	static const char* const extensions[] = { ".png", ".jpg", ".jpeg", ".tga", ".bmp", ".psd", ".gif", ".hdr", ".pic", ".ppm", ".pgm", ".pnm" };
+	const size_t dot = lowerFilename.find_last_of('.');
+	if (dot == std::string::npos) return false;
+	for (const char* e : extensions) if (lowerFilename.compare(dot, std::string::npos, e) == 0) return true;
+	return false;
+}
 
 static std::string FindTextureRecursively(const std::string& filename)
 {
@@ -249,6 +289,8 @@ static std::string FindTextureRecursively(const std::string& filename)
 				std::string entryFilename = entry.path().filename().string();
 				std::transform(entryFilename.begin(), entryFilename.end(), entryFilename.begin(), [](unsigned char c){ return std::tolower(c); });
 				
+				if (!IsPictureFile(entryFilename)) continue;
+
 				std::string entryBaseName = entryFilename;
 				size_t eDotPos = entryBaseName.find_last_of('.');
 				if (eDotPos != std::string::npos) {
@@ -332,7 +374,22 @@ void Model::LoadMaterials(const aiScene* scene)
 			free(rgba);
 		}
 		textureCache[cacheKey] = tex;
+		embeddedTextures.push_back(tex);
 		return tex;
+	};
+	// A texture file, by its place in 'requests' + 1 until they are loaded
+	std::vector<TextureCache::Request> requests;
+	std::map<std::string, size_t> requested;
+	std::vector<size_t> diffuseFile(scene->mNumMaterials, 0), normalFile(scene->mNumMaterials, 0);
+	auto requestTexture = [&](const std::string& path) -> size_t {
+		size_t& place = requested[path];
+		if (place == 0) {
+			TextureCache::Request request;
+			request.path = path;
+			requests.push_back(request);
+			place = requests.size();
+		}
+		return place;
 	};
 
 	for (size_t i = 0; i < scene->mNumMaterials; i++)
@@ -391,10 +448,7 @@ void Model::LoadMaterials(const aiScene* scene)
 
 		if (!diffusePath.empty() && !textureList[i])
 		{
-			if (textureCache.find(diffusePath) == textureCache.end()) {
-				textureCache[diffusePath] = new Texture(diffusePath.c_str());
-			}
-			textureList[i] = textureCache[diffusePath];
+			diffuseFile[i] = requestTexture(diffusePath);
 
 			// Robust Normal Map Detection
 			size_t dotPos = diffusePath.rfind('.');
@@ -436,17 +490,14 @@ void Model::LoadMaterials(const aiScene* scene)
 
 				if (!foundNormal.empty())
 				{
-					if (textureCache.find(foundNormal) == textureCache.end()) {
-						textureCache[foundNormal] = new Texture(foundNormal.c_str());
-					}
-					normalMapList[i] = textureCache[foundNormal];
+					normalFile[i] = requestTexture(foundNormal);
 				}
 			}
 		}
 
 
 		// Load Normal/Bump Map from Assimp
-		if (!normalMapList[i])
+		if (!normalFile[i])
 		{
 			// Check every possible type where a normal/bump map could be hiding in OBJ/MTL
 			aiTextureType types[] = { aiTextureType_NORMALS, aiTextureType_HEIGHT, aiTextureType_DISPLACEMENT, aiTextureType_UNKNOWN };
@@ -491,10 +542,7 @@ void Model::LoadMaterials(const aiScene* scene)
 
 						if (testFile) {
 							fclose(testFile);
-							if (textureCache.find(nPath) == textureCache.end()) {
-								textureCache[nPath] = new Texture(nPath.c_str());
-							}
-							normalMapList[i] = textureCache[nPath];
+							normalFile[i] = requestTexture(nPath);
 							printf("[Assimp] Found Normal Map (%d) at: %s\n", (int)types[t], nPath.c_str());
 							break;
 						}
@@ -538,52 +586,37 @@ void Model::LoadMaterials(const aiScene* scene)
 			// alpha (map_d / alpha channel, e.g. grass and leaf cards). Taken literally the whole
 			// object is invisible; the texture alpha already cuts it out in the shader's alpha
 			// test, so render it as an opaque cutout instead. A textureless d 0 stays invisible.
-			bool alphaFromTexture = textureList[i] != nullptr || material->GetTextureCount(aiTextureType_OPACITY) > 0;
+			bool alphaFromTexture = textureList[i] != nullptr || diffuseFile[i] != 0 || material->GetTextureCount(aiTextureType_OPACITY) > 0;
 			if (opacity <= 0.001f && alphaFromTexture) {
 				opacity = 1.0f;
 			}
 			mat->SetAlpha(opacity);
 		}
 
-		if (textureList[i]) {
-			mat->SetTextureParam("material.diffuseMap", textureList[i]->GetFileLocation());
-		}
-		if (normalMapList[i]) {
-			mat->SetTextureParam("material.normalMap", normalMapList[i]->GetFileLocation());
-		}
-		
 		materialList[i] = mat;
 	}
 
-	// Multithreaded execution for Textures - throttled to prevent crashing on 1GB+ scenes
-	int totalTextures = (int)textureCache.size();
-	if (totalTextures > 0) {
-		std::atomic<int> loadedTextures = 0;
-		std::atomic<int> currentTexIndex = 0;
-		std::vector<Texture*> uniqueTextures;
-		for (auto& pair : textureCache) uniqueTextures.push_back(pair.second);
+	// Decoded on all cores and uploaded as they come, not all in one frame at the end
+	const std::shared_ptr<StagingBuffer> staging = StagingBuffer::Current();
+	std::vector<Texture*> loaded(requests.size() + 1, nullptr);	// (place 0: no file)
+	ParallelLoad::Work work;
+	work.load = [&](size_t i) { return requests[i].Load(staging.get()); };
+	std::vector<size_t> decoded;
+	work.finish = [&](size_t i) { decoded.push_back(i); };
+	work.meanwhile = [&](size_t done) {
+		// All that came meanwhile at once: the main thread may serve this only once per frame
+		if (!decoded.empty()) GpuDispatch::Run([&] { for (size_t i : decoded) loaded[i + 1] = requests[i].Finish(); });
+		decoded.clear();
+		SetLoadProgress(0.5f + 0.5f * (float)done / (float)requests.size());
+	};
+	ParallelLoad::Run(requests.size(), work);
 
-		// Use a fixed number of threads (hardware concurrency) to avoid thrashing
-		unsigned int numThreads = std::thread::hardware_concurrency();
-		if (numThreads == 0) numThreads = 4;
-		std::vector<std::future<void>> workers;
-
-		for (unsigned int t = 0; t < numThreads; t++) {
-			workers.push_back(std::async(std::launch::async, [&]() {
-				while (true) {
-					int idx = currentTexIndex.fetch_add(1);
-					if (idx >= totalTextures) break;
-
-					uniqueTextures[idx]->LoadTextureCPU();
-					loadedTextures++;
-					SetLoadProgress(0.5f + 0.5f * ((float)loadedTextures / totalTextures));
-				}
-			}));
-		}
-
-		for (auto& w : workers) {
-			w.wait();
-		}
+	for (size_t i = 0; i < materialList.size(); i++)
+	{
+		if (!textureList[i]) textureList[i] = loaded[diffuseFile[i]];
+		if (!normalMapList[i]) normalMapList[i] = loaded[normalFile[i]];
+		if (textureList[i]) materialList[i]->SetTexture("material.diffuseMap", textureList[i]);
+		if (normalMapList[i]) materialList[i]->SetTexture("material.normalMap", normalMapList[i]);
 	}
 	SetLoadProgress(1.0f);
 }
@@ -602,21 +635,8 @@ void Model::ClearModel()
 	meshList.clear();
 	meshNames.clear();
 
-	std::vector<Texture*> toDelete;
-	for (auto* tex : textureList) {
-		if (tex && std::find(toDelete.begin(), toDelete.end(), tex) == toDelete.end()) {
-			toDelete.push_back(tex);
-		}
-	}
-	for (auto* tex : normalMapList) {
-		if (tex && std::find(toDelete.begin(), toDelete.end(), tex) == toDelete.end()) {
-			toDelete.push_back(tex);
-		}
-	}
-	for (auto* tex : toDelete) {
-		delete tex;
-	}
-	
+	for (Texture* tex : embeddedTextures) delete tex;
+	embeddedTextures.clear();
 	textureList.clear();
 	normalMapList.clear();
 

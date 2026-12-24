@@ -30,6 +30,7 @@
 #endif
 #include <windows.h>
 #include <dbghelp.h>
+#include <psapi.h>
 #pragma comment(lib, "dbghelp.lib")
 // Access violations print their stack (symbols from the pdb): a crash on a worker is otherwise silent
 static LONG CALLBACK GIS_CrashStack(EXCEPTION_POINTERS* ep)
@@ -76,12 +77,15 @@ static void SavePFM(const char* path, const std::vector<float>& rgb, int w, int 
 
 TEST_CASE("GI scenes")
 {
+	if (getenv("GI_GPUPRIO")) { typedef long (WINAPI *Fn)(HANDLE, int); if (Fn fn = (Fn)GetProcAddress(LoadLibraryA("gdi32.dll"), "D3DKMTSetProcessSchedulingPriorityClass")) printf("[GIS] load: GPU priority: %ld\n", fn(GetCurrentProcess(), 4)); }
+	GpuDispatch::SetMainThread();	// As the app does: GL work of other threads comes to this one
 	if (!getenv("GI_BUFFERED")) setvbuf(stdout, nullptr, _IONBF, 0);
 	const char* scenePath = getenv("GI_SCENE");
 	const char* outDir = getenv("GI_OUT");
 	if (!scenePath || !outDir) return;
 	const char* tag = getenv("GI_TAG") ? getenv("GI_TAG") : "scene";
-	const int W = 1280, H = 720;
+	int W = 1280, H = 720;
+	if (const char* size = getenv("GI_SIZE")) sscanf(size, "%d %d", &W, &H);
 
 	GraphicsSettings gs;
 	const bool full = getenv("GI_FULL") != nullptr;	// The engine's whole frame, with every setting of its own
@@ -139,7 +143,63 @@ TEST_CASE("GI scenes")
 	SpotLight spotLights[MAX_SPOT_LIGHTS];
 	unsigned int pc = 0, sc = 0;
 	Camera camera(glm::vec3(0.0f), glm::vec3(0.0f, 1.0f, 0.0f), -90.0f, 0.0f, 5.0f, 0.5f);
-	REQUIRE(SceneSerializer::LoadScene(scenePath, scene, light, pointLights, pc, spotLights, sc, &plain, &mat, &camera));
+	SceneProgressCallback loadLog;
+	std::string loadStage; double loadStart = glfwGetTime(), stageStart = loadStart; int loadCalls = 0;
+	if (getenv("GI_LOADTIMES")) loadLog = [&](float, float, const std::string& msg) {	// When each stage of the load starts
+		loadCalls++;
+		std::string stage = msg.substr(0, msg.find('('));
+		if (stage == loadStage) return;
+		if (!loadStage.empty()) printf("[GIS] load: %7.0f ms  %s\n", (glfwGetTime() - stageStart) * 1000.0, loadStage.c_str());
+		loadStage = stage; stageStart = glfwGetTime();
+	};
+	REQUIRE(SceneSerializer::LoadScene(scenePath, scene, light, pointLights, pc, spotLights, sc, &plain, &mat, &camera, loadLog));
+	if (loadLog) {
+		loadLog(100.0f, 0.0f, "done");
+		double cpuDone = glfwGetTime();
+		glFinish();
+		PROCESS_MEMORY_COUNTERS pmc{}; GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc));
+		printf("[GIS] load: %.0f ms in all + %.0f ms GPU, %d progress updates, memory %.0f MB (peak %.0f MB)\n", (cpuDone - loadStart) * 1000.0, (glfwGetTime() - cpuDone) * 1000.0, loadCalls, pmc.WorkingSetSize / 1048576.0, pmc.PeakWorkingSetSize / 1048576.0);
+	}
+	auto VerifyMeshes = [&](const char* when) {	// What the GPU got against what the files say
+		int wrong = 0, checked = 0;
+		for (GameObject* o : scene.GetObjects()) {
+			const MeshData& d = o->GetCPUMeshData();
+			if (d.vertices.empty() || !o->GetMesh()) continue;
+			std::vector<GLfloat> v(d.vertices.size()); std::vector<unsigned int> ix(d.indices.size());
+			GLint sv = 0, si = 0; glGetNamedBufferParameteriv(o->GetMesh()->GetVBO(), GL_BUFFER_SIZE, &sv); glGetNamedBufferParameteriv(o->GetMesh()->GetIBO(), GL_BUFFER_SIZE, &si);
+			glGetNamedBufferSubData(o->GetMesh()->GetVBO(), 0, v.size() * 4, v.data()); glGetNamedBufferSubData(o->GetMesh()->GetIBO(), 0, ix.size() * 4, ix.data());
+			size_t dv = 0, fv = v.size(), di = 0; for (size_t q = 0; q < v.size(); q++) if (memcmp(&v[q], &d.vertices[q], 4)) { dv++; if (fv == v.size()) fv = q; }
+			for (size_t q = 0; q < ix.size(); q++) di += ix[q] != d.indices[q];
+			checked++;
+			if (dv || di || sv != (GLint)v.size() * 4 || si != (GLint)ix.size() * 4) { wrong++; size_t lv = 0; for (size_t q = 0; q < v.size(); q++) if (memcmp(&v[q], &d.vertices[q], 4)) lv = q; printf("[GIS] load: verify: last wrong float %zu, there: ", lv); for (size_t q = fv; q < fv + 6 && q < v.size(); q++) { unsigned u; memcpy(&u, &v[q], 4); printf("%08x (%g, should be %g) ", u, v[q], d.vertices[q]); } printf("\n"); if (wrong < 12) printf("[GIS] load: verify: '%s' %.1f MB: %zu of %zu vertex floats (first %zu), %zu of %zu indices differ; sizes %d %d\n", o->GetName().c_str(), (sv + si) / 1048576.0, dv, v.size(), fv, di, ix.size(), sv, si); }
+		}
+		printf("[GIS] load: verify %s: %d of %d meshes wrong on the GPU\n", when, wrong, checked);
+	};
+	if (getenv("GI_VERIFYMESH")) VerifyMeshes("after the load");
+	if (const char* model = getenv("GI_IMPORT")) {	// Drops a model file into the scene, as the editor does
+		double t = glfwGetTime();
+		scene.InstantiateModel(model, glm::vec3(0.0f));
+		double done = glfwGetTime(); glFinish();
+		int same = 0, compared = 0;	// The scene has the same parts, baked when it was made
+		const auto& all = scene.GetObjects();
+		for (size_t i = 0; i < all.size(); i++) for (size_t k = i + 1; k < all.size(); k++) {
+			if (all[i]->GetName().rfind("Batch_") == std::string::npos || all[k]->GetName().rfind("Batch_") == std::string::npos || all[i]->GetName().substr(all[i]->GetName().rfind("Batch_")) != all[k]->GetName().substr(all[k]->GetName().rfind("Batch_")) || all[i]->GetCPUMeshData().vertices.empty() || all[k]->GetCPUMeshData().vertices.empty()) continue;
+			const MeshData& x = all[i]->GetCPUMeshData(); const MeshData& y = all[k]->GetCPUMeshData();
+			glm::vec3 a0, a1, b0, b1; if (all[i]->GetMesh()) all[i]->GetMesh()->GetBounds(a0, a1); if (all[k]->GetMesh()) all[k]->GetMesh()->GetBounds(b0, b1);
+			compared++; same += x.vertices.size() == y.vertices.size() && !memcmp(x.vertices.data(), y.vertices.data(), x.vertices.size() * 4) && x.indices == y.indices && a0 == b0 && a1 == b1;
+		}
+		printf("[GIS] load: import: %d of %d parts equal to the baked ones\n", same, compared);
+		printf("[GIS] load: import %.0f ms + %.0f ms GPU, %d objects\n", (done - t) * 1000.0, (glfwGetTime() - done) * 1000.0, (int)scene.GetObjects().size());
+	}
+	for (int again = getenv("GI_RELOAD") ? atoi(getenv("GI_RELOAD")) : 0; again > 0; again--) {	// Opened again in the same session
+		GLint before[4] = {}, after[4] = {};
+		if (GLEW_NVX_gpu_memory_info || GLEW_ATI_meminfo) glGetIntegerv(GL_TEXTURE_FREE_MEMORY_ATI, before);
+		double t = glfwGetTime();
+		REQUIRE(SceneSerializer::LoadScene(scenePath, scene, light, pointLights, pc, spotLights, sc, &plain, &mat, &camera));
+		double done = glfwGetTime(); glFinish();
+		if (GLEW_NVX_gpu_memory_info || GLEW_ATI_meminfo) glGetIntegerv(GL_TEXTURE_FREE_MEMORY_ATI, after);
+		printf("[GIS] load: again %.0f ms + %.0f ms GPU, video memory %+d MB\n", (done - t) * 1000.0, (glfwGetTime() - done) * 1000.0, (before[0] - after[0]) / 1024);
+	}
 	if (const char* sun = getenv("GI_SUN")) {	// "elevation azimuth" in degrees: the direction toward the sun
 		float el, az; sscanf(sun, "%f %f", &el, &az);
 		glm::vec3 to(std::cos(glm::radians(el)) * std::cos(glm::radians(az)), std::sin(glm::radians(el)), std::cos(glm::radians(el)) * std::sin(glm::radians(az)));
@@ -342,7 +402,7 @@ TEST_CASE("GI scenes")
 	};
 	// The app's planar reflection (Rendering/PlanarReflection.h), at 960x540
 	PlanarReflection mirror; SkyPass mirrorSky;
-	const int RW = 960, RH = 540;
+	const int RW = W * 3 / 4, RH = H * 3 / 4;
 	if (full) mirrorSky.Init();
 	// GI_PROFILE=N: GPU and CPU time of every pass over N frames, after a view has settled. Timestamps
 	// read a few frames later: the measured frames overlap like the application's
@@ -357,6 +417,7 @@ TEST_CASE("GI scenes")
 		profFrames.back().marks.push_back({ name, query });
 		profFrames.back().cpu.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count());
 	};
+	bool noMirror = getenv("GI_NOPLANAR") != nullptr;
 	float timeScale = 1.0f;	// 0: the world stands still (GI_FREEZE), what still changes is noise
 	auto FullFrame = [&]() {
 		const float dt = timeScale / 60.0f;
@@ -378,8 +439,8 @@ TEST_CASE("GI scenes")
 		gi.Update(scene, camPos, view, light, pointLights, pc, spotLights, sc, gs, renderer.GetCullShaderID(),
 			gs.volumetricSkyEnabled ? renderer.GetProceduralSkyTextureID() : renderer.GetSkybox().GetTextureID());
 		Mark("global illumination");
-		const bool mirrorOn = mirror.Update(scene, camPos, proj, view, dt) && !getenv("GI_NOPLANAR");
-		scene.SetPlanarReflection(0, mirror.GetPlane(), glm::mat4(1.0f));
+		const bool mirrorOn = mirror.Update(scene, camPos, proj, view, dt) && !noMirror;
+		scene.ClearPlanarReflection();
 		Mark("find water plane");
 		if (mirrorOn) {
 			mirror.Render(scene, proj, view, RW, RH, Quad,
@@ -402,7 +463,7 @@ TEST_CASE("GI scenes")
 				snprintf(pn, sizeof(pn), "%s/%s_refl.pfm", outDir, tag); SavePFM(pn, c, RW, RH);
 				snprintf(pn, sizeof(pn), "%s/%s_refldepth.pfm", outDir, tag); SavePFM(pn, d3, RW, RH);
 			}
-		} else { mirrorSky.InvalidateHistory(); mirror.InvalidateHistory(); }
+		} else { mirrorSky.InvalidateHistory(); }
 		Mark("reflection: mips");
 		glBindFramebuffer(GL_FRAMEBUFFER, fbo);
 		glViewport(0, 0, W, H);
@@ -779,7 +840,7 @@ TEST_CASE("GI scenes")
 		gi.Shutdown(); taa.Shutdown();
 		return;
 	}
-	if (full && !getenv("GI_CAMS")) {	// The scene's own camera
+	if (full && !getenv("GI_CAMS") && !getenv("GI_VIDEO")) {	// The scene's own camera
 		for (int f = 0; f < 240; f++) FullFrame();
 		SaveFull("c0");
 		glm::vec3 tint = light.GetRenderColour(), amb = light.GetAmbientRenderColour();
@@ -807,6 +868,128 @@ TEST_CASE("GI scenes")
 		for (int f = 0; f < 240; f++) { Frame(); if (f < 10 || f % 10 == 0) printf("[GIS] frame %d %.4f\n", f, Mean()); }
 		return;
 	}
+	// GI_VIDEO=FILE: a camera path played frame by frame, each frame's picture (RGBA8, dithered, top row
+	// first) written to the standard input of the command in GI_VIDEOPIPE. One line per frame:
+	//   x y z yaw pitch roll fov  sunElevation sunAzimuth  sunR sunG sunB  exposureEV timeScale hidden
+	// A line {"giEnabled": false, ...} changes those settings from the next frame on ("noMirror": no planar mirror).
+	// hidden: 1 grass, 2 trees, 4 ferns, 8 rocks, 16 dead wood; +32: a cut (settles first). GI_VIDEOHIDE "name|name": objects left out
+	if (const char* pathFile = getenv("GI_VIDEO")) {
+		REQUIRE(full);
+		struct Shot { float v[14]; int hidden; std::string settings; };
+		std::vector<Shot> shots;
+		std::string change;
+		{
+			std::ifstream f(pathFile); std::string line;
+			while (std::getline(f, line)) {
+				if (!line.empty() && line[0] == '{') { change = line; continue; }
+				Shot s{}; float* v = s.v;
+				if (sscanf(line.c_str(), "%f %f %f %f %f %f %f %f %f %f %f %f %f %f %d", v, v + 1, v + 2, v + 3, v + 4, v + 5, v + 6, v + 7, v + 8, v + 9, v + 10, v + 11, v + 12, v + 13, &s.hidden) == 15) { s.settings.swap(change); shots.push_back(s); }
+			}
+		}
+		REQUIRE(!shots.empty());
+		if (const char* names = getenv("GI_VIDEOHIDE")) {
+			std::string all = names;
+			for (size_t s = 0; s < all.size();) {
+				size_t e = all.find('|', s); if (e == std::string::npos) e = all.size();
+				if (GameObject* o = scene.FindObject(all.substr(s, e - s).c_str())) o->SetVisible(false); else printf("[GIS] video: no object %s\n", all.substr(s, e - s).c_str());
+				s = e + 1;
+			}
+		}
+		// To 8 bits with a triangular dither (the sky's slow gradients would band), top row first
+		const char* vs = "#version 460\nlayout(location=0) in vec3 p; void main(){ gl_Position = vec4(p.xy, 0.0, 1.0); }";
+		const char* fs = "#version 460\nlayout(binding=0) uniform sampler2D t; uniform int frame; out vec4 o;\n"
+			"float h(uvec3 v){ v = v * 1664525u + 1013904223u; v.x += v.y * v.z; v.y += v.z * v.x; v.z += v.x * v.y; v ^= v >> 16u; v.x += v.y * v.z; return float(v.x) / 4294967295.0; }\n"
+			"void main(){ ivec2 q = ivec2(gl_FragCoord.xy); vec3 c = texelFetch(t, ivec2(q.x, textureSize(t, 0).y - 1 - q.y), 0).rgb;\n"
+			"float n = h(uvec3(q, frame)) + h(uvec3(q, frame + 7919)) - 1.0; o = vec4(clamp(c, 0.0, 1.0) + n / 255.0, 1.0); }";
+		auto Compile = [](GLenum type, const char* text) { GLuint s = glCreateShader(type); glShaderSource(s, 1, &text, nullptr); glCompileShader(s); GLint ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok); REQUIRE(ok); return s; };
+		GLuint toBytes = glCreateProgram(); glAttachShader(toBytes, Compile(GL_VERTEX_SHADER, vs)); glAttachShader(toBytes, Compile(GL_FRAGMENT_SHADER, fs)); glLinkProgram(toBytes);
+		GLuint outTex, outFbo, pbo[3];
+		glGenTextures(1, &outTex); glBindTexture(GL_TEXTURE_2D, outTex); glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, W, H, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+		glGenFramebuffers(1, &outFbo); glBindFramebuffer(GL_FRAMEBUFFER, outFbo); glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, outTex, 0);
+		REQUIRE(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+		glGenBuffers(3, pbo);
+		const size_t bytes = (size_t)W * H * 4;
+		for (GLuint b : pbo) { glBindBuffer(GL_PIXEL_PACK_BUFFER, b); glBufferData(GL_PIXEL_PACK_BUFFER, bytes, nullptr, GL_STREAM_READ); }
+		glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+		const char* command = getenv("GI_VIDEOPIPE"); REQUIRE(command != nullptr);
+		FILE* pipe = _popen(command, "wb"); REQUIRE(pipe != nullptr);
+
+		std::vector<InstancedGroup*>& groups = scene.GetInstancedGroups();
+		const std::vector<InstancedGroup*> allGroups = groups;	// (put back at the end: the scene deletes them)
+		auto Kind = [](const std::string& n) {
+			auto Has = [&](const char* s) { return n.find(s) != std::string::npos; };
+			return Has("grass") ? 1 : Has("Cedar") ? 2 : Has("Fern") ? 4 : Has("Rock") || Has("Boulder") ? 8 : Has("Stump") || Has("Log") || Has("Branch") ? 16 : 0;
+		};
+		int hiddenNow = 0;
+		auto Place = [&](const Shot& s) {
+			const float* v = s.v;
+			if (!s.settings.empty()) {
+				const nlohmann::json j = nlohmann::json::parse(s.settings);
+				noMirror = j.value("noMirror", noMirror);
+#include "GISettings_tmp.inl"
+			}
+			camPos = glm::vec3(v[0], v[1], v[2]);
+			const float yaw = glm::radians(v[3]), pitch = glm::radians(v[4]);
+			const glm::vec3 front(std::cos(yaw) * std::cos(pitch), std::sin(pitch), std::sin(yaw) * std::cos(pitch));
+			view = glm::rotate(glm::mat4(1.0f), glm::radians(v[5]), glm::vec3(0.0f, 0.0f, 1.0f)) * glm::lookAt(camPos, camPos + front, glm::vec3(0.0f, 1.0f, 0.0f));
+			proj = glm::perspective(glm::radians(v[6]), (float)W / H, 0.1f, 20000.0f);
+			const float el = glm::radians(v[7]), az = glm::radians(v[8]);
+			light.SetDirection(-glm::vec3(std::cos(el) * std::cos(az), std::sin(el), std::cos(el) * std::sin(az)));
+			*light.GetColourPtr() = glm::vec3(v[9], v[10], v[11]);
+			gs.exposureCompensation = v[12]; timeScale = v[13];
+			if ((s.hidden & 31) != hiddenNow) {
+				hiddenNow = s.hidden & 31;
+				groups.clear();
+				for (InstancedGroup* g : allGroups) if (!(Kind(g->GetName()) & hiddenNow)) groups.push_back(g);
+			}
+		};
+		if (const char* t = getenv("GI_VIDEOTIME")) simTime = (float)atof(t);	// Which clouds and waves
+		const int settle = getenv("GI_SETTLE") ? atoi(getenv("GI_SETTLE")) : 180;
+		auto Cut = [&](const Shot& s) {
+			Place(s);
+			viewSky.InvalidateHistory(); taa.Invalidate(); fog.InvalidateHistory(); post.Invalidate();
+			timeScale = std::min(timeScale, 1.0f);
+			for (int f = 0; f < settle; f++) { FullFrame(); if (f % 4 == 3) glFinish(); }
+		};
+		Cut(shots[0]);
+		glFinish();
+		auto t0 = std::chrono::steady_clock::now();
+		const int n = (int)shots.size();
+		bool written = true;
+		for (int f = 0; f < n + 2 && written; f++) {
+			if (f < n) {
+				if (f > 0 && (shots[f].hidden & 32)) Cut(shots[f]);
+				Place(shots[f]);
+				FullFrame();
+				glBindFramebuffer(GL_FRAMEBUFFER, outFbo); glViewport(0, 0, W, H);
+				glDisable(GL_DEPTH_TEST); glDisable(GL_BLEND); glDisable(GL_CULL_FACE);
+				glUseProgram(toBytes); glUniform1i(glGetUniformLocation(toBytes, "frame"), f);
+				glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, col);
+				Quad();
+				glEnable(GL_DEPTH_TEST); glEnable(GL_CULL_FACE);
+				glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo[f % 3]); glReadPixels(0, 0, W, H, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+				glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+				glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+				glFlush();
+			}
+			if (f >= 2) {	// The picture of two frames ago
+				glBindBuffer(GL_PIXEL_PACK_BUFFER, pbo[(f - 2) % 3]);
+				const void* p = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, bytes, GL_MAP_READ_BIT);
+				written = p && fwrite(p, 1, bytes, pipe) == bytes;
+				glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+				glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+			}
+			if (f % 60 == 59) printf("[GIS] video %s frame %d / %d, %.1f ms each\n", tag, f + 1, n, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / (f + 1));
+		}
+		const int closed = _pclose(pipe);
+		printf("[GIS] video %s: %d frames, encoder exit %d, %.1f s, gl error %d\n", tag, n, closed, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), (int)glGetError());
+		groups = allGroups;
+		CHECK(written); CHECK(closed == 0);
+		gi.Shutdown();
+		taa.Shutdown();
+		return;
+	}
 	if (const char* cams = getenv("GI_CAMS")) {	// "x y z yaw pitch;x y z yaw pitch;...": one frame each, TAG_cN
 		std::string all = cams;
 		int k = 0;
@@ -827,7 +1010,11 @@ TEST_CASE("GI scenes")
 				if (full) {
 					viewSky.InvalidateHistory(); taa.Invalidate(); fog.InvalidateHistory(); post.Invalidate();
 					const int settle = getenv("GI_SETTLE") ? atoi(getenv("GI_SETTLE")) : 240;
-					for (int f = 0; f < settle; f++) FullFrame();
+					const auto firstFrame = std::chrono::steady_clock::now();	// (glfwSetTime moves GLFW's clock)
+					for (int f = 0; f < settle; f++) {
+						FullFrame();
+						if (getenv("GI_LOADTIMES") && k == 0 && (f == 0 || f == 9)) { glFinish(); printf("[GIS] load: frame %d ready %.0f ms after the load\n", f + 1, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - firstFrame).count()); PROCESS_MEMORY_COUNTERS pmc{}; GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc)); if (f) printf("[GIS] load: memory then %.0f MB\n", pmc.WorkingSetSize / 1048576.0); }
+					}
 					if (!getenv("GI_NOSAVE")) SaveFull(nm);
 					if (const char* pf = getenv("GI_PROFILE")) Profile(nm, atoi(pf));
 					if (getenv("GI_DUMPPROBE") && renderer.GetCameraProbeID()) {	// The water's camera probe: 6 faces, rgb + alpha
@@ -860,6 +1047,18 @@ TEST_CASE("GI scenes")
 						for (int j = 0; j < atoi(seq); j++) {
 							Step();
 							FullFrame();
+							// (The mirror's plane: its height under the camera, its slope)
+							const glm::vec4 mp = mirror.GetPlane();
+							printf("[GIS] %s f%d mirror %s level %.3f blend %.2f presence %.2f", nm, j, mirror.IsActive() ? "on" : "off", -(mp.w + mp.x * camPos.x + mp.z * camPos.z) / mp.y, mirror.GetBlend(), mirror.GetPresence());
+							if (const uint32_t* v = scene.GetWaterVotes()) {	// The heights that got the most votes
+								double all = 0.0; for (int q = 0; q < WaterVotes::BUCKETS; q++) all += v[q];
+								printf(" votes %.0f:", all);
+								const int eye = (int)floor(camPos.y * 4.0f);
+								for (int q = eye - 1000; q <= eye; q++) { const double w = v[((q % 1024) + 1024) % 1024]; if (all > 0.0 && w > 0.04 * all) printf(" %.2f=%.0f%%", q * 0.25, 100.0 * w / all); }
+							} else printf(" votes none");
+							printf("%c", 10);
+							const char* every = getenv("GI_SEQEVERY");	// Only every Nth frame is saved
+							if (every && j % std::max(atoi(every), 1) != 0) continue;
 							char sn[32]; snprintf(sn, sizeof(sn), "%s_f%d_ldr", nm, j);
 							SaveTex(col, sn, W, H, false);
 						}
@@ -872,6 +1071,7 @@ TEST_CASE("GI scenes")
 			}
 			k++; s = e + 1;
 		}
+		if (getenv("GI_VERIFYEND")) VerifyMeshes("after the frames");
 		gi.Shutdown();
 		taa.Shutdown();
 		return;

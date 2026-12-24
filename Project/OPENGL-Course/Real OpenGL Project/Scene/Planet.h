@@ -16,6 +16,8 @@ public:
     ~Planet();
 
     void Generate();
+    // What Generate does besides the mesh, for a planet that has its mesh already
+    void SetupAppearance();
     void UpdateUniforms();
     void SetParams(const PlanetParams& params);
     const PlanetParams& GetParams() const { return params; }

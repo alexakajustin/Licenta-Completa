@@ -4,16 +4,9 @@
 #include "Rendering/Shader.h"
 
 Planet::Planet(const std::string& name) : GameObject(name) {
-    static Shader* sharedShader = nullptr;
-    if (!sharedShader) {
-        sharedShader = new Shader();
-        sharedShader->CreateFromFiles("Assets/Shaders/planet.vert",
-                                      "Assets/Shaders/planet_tess.tcs",
-                                      "Assets/Shaders/planet_tess.tes",
-                                      "Assets/Shaders/planet.frag");
-    }
     Material* mat = new Material();
-    mat->SetShader(sharedShader);
+    mat->SetShader(Shader::GetShared("Assets/Shaders/planet.vert", "Assets/Shaders/planet.frag",
+                                     "Assets/Shaders/planet_tess.tcs", "Assets/Shaders/planet_tess.tes"));
     mat->SetFloat("radius", params.radius);
     mat->SetFloat("temperature", 0.5f);
     mat->SetFloat("seaLevel", 0.45f);
@@ -34,11 +27,15 @@ Planet::Planet(const std::string& name) : GameObject(name) {
 
 Planet::~Planet() {}
 
+void Planet::SetupAppearance() {
+    if (Material* mat = GetMaterial()) mat->SetFloat("radius", params.radius);
+    SetPrimitiveType("Planet");
+    SetUseTessellation(true);
+    UpdateUniforms();
+}
+
 void Planet::Generate() {
-    Material* mat = GetMaterial();
-    if (mat) {
-        mat->SetFloat("radius", params.radius);
-    }
+    SetupAppearance();
     float r = params.radius;
     if (r <= 0.0f) r = 100.0f;
 
@@ -56,18 +53,12 @@ void Planet::Generate() {
     }
 
     SetMesh(data.ToMesh());
-    SetCPUMeshData(data);
-    SetPrimitiveType("Planet");
-    SetUseTessellation(true);
+    SetCPUMeshData(std::make_shared<MeshData>(std::move(data)));
 
     if (!GetMaterial()) {
         Material* mat = new Material();
-        Shader* planetShader = new Shader();
-        planetShader->CreateFromFiles("Assets/Shaders/planet.vert", 
-                                      "Assets/Shaders/planet_tess.tcs", 
-                                      "Assets/Shaders/planet_tess.tes", 
-                                      "Assets/Shaders/planet.frag");
-        mat->SetShader(planetShader);
+        mat->SetShader(Shader::GetShared("Assets/Shaders/planet.vert", "Assets/Shaders/planet.frag",
+                                         "Assets/Shaders/planet_tess.tcs", "Assets/Shaders/planet_tess.tes"));
         mat->SetFloat("radius", params.radius);
         mat->SetFloat("temperature", 0.5f);
         mat->SetFloat("seaLevel", 0.45f);
@@ -100,15 +91,8 @@ void Planet::SetParams(const PlanetParams& p) {
 }
 
 void Planet::UseSunShader() {
-    static Shader* sunShader = nullptr;
-    if (!sunShader) {
-        sunShader = new Shader();
-        sunShader->CreateFromFiles("Assets/Shaders/sun.vert",
-                                    "Assets/Shaders/sun_tess.tcs",
-                                    "Assets/Shaders/sun_tess.tes",
-                                    "Assets/Shaders/sun.frag");
-    }
     if (GetMaterial()) {
-        GetMaterial()->SetShader(sunShader);
+        GetMaterial()->SetShader(Shader::GetShared("Assets/Shaders/sun.vert", "Assets/Shaders/sun.frag",
+                                                   "Assets/Shaders/sun_tess.tcs", "Assets/Shaders/sun_tess.tes"));
     }
 }

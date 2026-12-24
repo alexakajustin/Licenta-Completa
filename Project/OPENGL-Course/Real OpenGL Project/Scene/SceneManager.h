@@ -19,6 +19,7 @@
 #include "Nodes/NodeGraph.h"
 #include "Rendering/InstancedGroup.h"
 #include "Rendering/WaterFoamMap.h"
+#include "Rendering/WaterMirrorLevel.h"
 #include "Rendering/Impostor.h"
 #include "Scene/UndoManager.h"
 #include "Editor/TransformGizmo.h"
@@ -96,9 +97,9 @@ public:
 	void InitPicking(int width, int height);
 	void InitIcons();
 	void InitGizmo();
-	int PickObject(float mouseX, float mouseY, const glm::mat4& projection, const glm::mat4& view, glm::vec3 cameraPos, float viewportWidth, float viewportHeight);
+	int PickObject(float mouseX, float mouseY, const glm::mat4& projection, const glm::mat4& view, glm::vec3 cameraPos, float viewportWidth, float viewportHeight, bool additive = false);
 	int GetActiveDragAxis() const { return activeDragAxis; } // Non-zero while a gizmo handle is dragged
-	void HandleMousePress(int button, int action, float mouseX, float mouseY, const glm::mat4& projection, const glm::mat4& view, glm::vec3 cameraPos, float viewportWidth = 0.0f, float viewportHeight = 0.0f);
+	void HandleMousePress(int button, int action, float mouseX, float mouseY, const glm::mat4& projection, const glm::mat4& view, glm::vec3 cameraPos, float viewportWidth = 0.0f, float viewportHeight = 0.0f, bool additive = false);
 	// snapInvert: Ctrl held (snapping on when it is off, and off when on)
 	void HandleMouseMove(float mouseX, float mouseY, const glm::mat4& projection, const glm::mat4& view, float viewportWidth = 0.0f, float viewportHeight = 0.0f, bool snapInvert = false);
 
@@ -110,7 +111,7 @@ public:
 	void DrawGizmo(ImDrawList* drawList, glm::vec2 viewportScreenPos, const glm::mat4& view, const glm::mat4& projection, glm::vec2 viewportSize);
 	void CancelGizmoDrag(); // Esc / right click during a drag: everything back where it was
 	void AbortGizmoDrag();  // The selection changed under the drag: stop without touching anything
-	void BoxSelect(glm::vec2 rectMin, glm::vec2 rectMax, const glm::mat4& projection, const glm::mat4& view, float viewportWidth, float viewportHeight, bool additive = false, GLuint depthFBO = 0);
+	void BoxSelect(glm::vec2 rectMin, glm::vec2 rectMax, const glm::mat4& projection, const glm::mat4& view, float viewportWidth, float viewportHeight, bool additive = false, GLuint depthFBO = 0, glm::ivec2 depthSize = glm::ivec2(0));
 	void SetBoxSelecting(bool val) { isBoxSelecting = val; }
 	bool GetBoxSelecting() const { return isBoxSelecting; }
 	
@@ -119,6 +120,10 @@ public:
 	
 	void CopySelected();
 	void Paste();
+	void DuplicateSelected();	// With everything under them, next to the originals
+	void Reparent(const std::vector<GameObject*>& moved, GameObject* parent);	// Undoable; nothing under itself
+	std::vector<GameObject*> SelectedBranches() const;	// Selected objects without a selected parent
+	std::string UniqueName(const std::string& wanted) const;	// "Cube", "Cube (1)"...
 
 	// ========== Creation / Deletion ==========
 	void CreateGameObject(const std::string& type, glm::vec3 spawnPos = glm::vec3(0.0f));
@@ -194,16 +199,21 @@ public:
 
 	// Occlusion Culling Access
 	GLuint GetHiZTexture() const { return hizTexture; }
-	// The planar mirror of this frame (PlanarReflection): its depth (0: none), the plane and the camera
-	// it was rendered with
-	void SetPlanarReflection(GLuint depthTexture, const glm::vec4& plane, const glm::mat4& viewProj)
-	{ reflectionDepthTexture = depthTexture; reflectionPlane = plane; reflectionViewProj = viewProj; }
-	// The water surface (lake or river) horizontally nearest to 'position': its height there and its
-	// slope (dy/dx, dy/dz: a river runs downhill, a lake is level). The planar reflection is rendered
-	// for it. False when the scene has no water.
-	bool FindReflectionWaterSurface(const glm::vec3& position, float& height, glm::vec2& slope);
+	// The water's planar mirrors of this frame (PlanarReflection): this water's, and the one it fades
+	// from ('blend': this one's share; 'presence': of both, against the water without a mirror), each
+	// with the plane and the camera it was rendered with
+	struct PlanarMirror { GLuint colour = 0; glm::vec4 plane = glm::vec4(0.0f, 1.0f, 0.0f, 1.0e9f); glm::mat4 viewProj = glm::mat4(1.0f); };
+	void SetPlanarReflection(const PlanarMirror& mirror, const PlanarMirror& before, float blend, float presence)
+	{ planarMirrors[0] = mirror; planarMirrors[1] = before; planarBlend = blend; planarPresence = presence; }
+	void ClearPlanarReflection() { SetPlanarReflection({}, {}, 1.0f, 0.0f); }
+	// The heights the visible water's pixels voted for (WaterMirrorLevel.h), a few frames old; null: none yet
+	const uint32_t* GetWaterVotes() { return waterVotes.Latest(); }
+	// The height of the water surface (lake or river) horizontally nearest to 'position'. False when
+	// the scene has no water.
+	bool FindNearestWater(const glm::vec3& position, float& height);
 	// Whether any of the water's surface may be inside a view, and for how many frames in a row not one
 	// of its pixels passed the depth test (occlusion queries, read when ready)
+	bool HasWater() const;	// Any visible water at all
 	bool IsWaterInFrustum(const Frustum& frustum);
 	int GetWaterHiddenFrames() const { return waterHiddenFrames; }
 	// Lakes (water.vert) and rivers (river.vert), by the material's shader
@@ -213,7 +223,7 @@ public:
 	// mirror plane can't tell from the banks: a river runs downhill, the plane is flat) instead of
 	// everything under the mirror plane
 	void UpdateWaterClipMap();
-	void SetWaterClipActive(bool active) { waterClipActive = active; }
+	void SetWaterClipActive(bool active, const glm::vec3& mirroredEye = glm::vec3(0.0f)) { waterClipActive = active; waterClipEye = mirroredEye; }
 	void BindWaterClipMap() const { glActiveTexture(GL_TEXTURE0 + WATER_CLIP_UNIT); glBindTexture(GL_TEXTURE_2D, waterClipMap); glActiveTexture(GL_TEXTURE0); }
 	// The map's uniforms (waterReflectionClip*) for a program drawing in the reflection pass
 	// (reflectionPass false: off)
@@ -248,10 +258,12 @@ private:
 	// Hi-Z Occlusion Culling
 	GLuint hizTexture = 0;
 	GLuint waterDepthCopy = 0;   // Opaque depth copy sampled by water while it writes depth
-	GLuint reflectionDepthTexture = 0;
-	glm::vec4 reflectionPlane = glm::vec4(0.0f, 1.0f, 0.0f, 1.0e9f);	// None: far below everything
+	PlanarMirror planarMirrors[2];
+	float planarBlend = 1.0f, planarPresence = 0.0f;
+	WaterVotes waterVotes;
+	bool waterVoting = false;                               // While the main view's water is drawn
 	GLuint waterClipMap = 0;
-	glm::mat4 reflectionViewProj = glm::mat4(1.0f);
+	glm::vec3 waterClipEye = glm::vec3(0.0f);	// The mirrored camera
 	glm::vec4 waterClipBounds = glm::vec4(0.0f);	// min x, min z, 1 / size x, 1 / size z
 	size_t waterClipSignature = 0;
 	bool waterClipActive = false;
@@ -370,6 +382,8 @@ private:
 		float edge;
 	};
 	std::vector<GameObject*> clipboardObjects;
+	std::vector<GameObject*> clipboardParents;	// Of the originals (compared, never followed)
+	void AddClone(GameObject* source, GameObject* parent, std::vector<GameObject*>& created);
 	std::vector<LightClipboardEntry> clipboardLights;
 	void ClearClipboard();
 

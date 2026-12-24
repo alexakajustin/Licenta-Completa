@@ -6,15 +6,18 @@
 
 #include "Rendering/Shader.h"
 #include "Rendering/TemporalAA.h"
+#include "Rendering/WaterMirrorLevel.h"
 
 class SceneManager;
 
 /**
  * @class PlanarReflection
- * @brief The mirror image of the scene in the water nearest the camera (water_common.glsl reads it).
+ * @brief The mirror image of the scene in the water (water_common.glsl reads it).
  *
- *  - the plane: the water surface's own height and slope around the camera (level for a lake,
- *    downhill for a river), smoothed over time so vertex steps do not show,
+ *  - the plane: level, at the height most of the water that is seen lies at (WaterMirrorLevel.h).
+ *    When that becomes another water, the mirror made so far stays and the new one fades in over it:
+ *    each is looked up with the camera and plane it was made with. A mirror that starts anew fades
+ *    in too,
  *  - skipped while no water can be seen: none inside the view, or none of its pixels passed the
  *    depth test for a while (occlusion queries read frames later, never waited for). Water that
  *    comes into view is mirrored from its first frame,
@@ -52,30 +55,41 @@ public:
 		const std::function<void(const glm::mat4& projection, int w, int h)>& drawScene);
 
 	/// Camera cut, scene load: the next frame starts a new history
-	void InvalidateHistory() { taa.Invalidate(); }
+	void InvalidateHistory();
 
 	bool IsActive() const { return active; }
-	GLuint GetColour() const { return active ? colour : 0; }
-	GLuint GetDepth() const { return active ? depth : 0; }
+	GLuint GetColour() const { return active ? images[now].colour : 0; }
+	GLuint GetDepth() const { return active ? images[now].depth : 0; }
 	const glm::vec4& GetPlane() const { return plane; }
-	int GetWidth() const { return targetWidth; }
-	int GetHeight() const { return targetHeight; }
+	float GetBlend() const { return blend; }		// This mirror's share, the rest is the one before it
+	float GetPresence() const { return presence; }	// Both, against what the water shows without a mirror
+	int GetWidth() const { return images[now].width; }
+	int GetHeight() const { return images[now].height; }
 
 private:
-	void Allocate(int width, int height);
+	struct Image {
+		GLuint fbo = 0, colour = 0, depth = 0;
+		GLuint distanceFbo = 0;				// The colour alone: the depth is read while alpha is written
+		int width = 0, height = 0;
+		int frames = 0;						// Rendered since it was started
+		glm::vec4 plane = glm::vec4(0.0f, 1.0f, 0.0f, 1.0e9f);
+		glm::mat4 viewProj = glm::mat4(1.0f);
+	};
+	static void Allocate(Image& image, int width, int height);
+	static void Release(Image& image);
 
-	void StoreDistance(const glm::mat4& projection);
+	void StoreDistance(const Image& image, const glm::mat4& projection);
 
-	GLuint fbo = 0, colour = 0, depth = 0;
-	GLuint distanceFbo = 0, emptyVao = 0;	// The colour alone: the depth is read while alpha is written
+	Image images[2];						// This water's mirror and the one before it
+	int now = 0;
+	float blend = 1.0f, presence = 1.0f;
+	WaterMirrorLevel level;
+	GLuint emptyVao = 0;
 	Shader distanceShader;
 	TemporalAA taa;
 	bool loaded = false;					// distanceShader and taa
-	int targetWidth = 0, targetHeight = 0;
 	bool active = false;
 	bool waterWasInView = false;
 	int framesSinceInView = 0;
 	glm::vec4 plane = glm::vec4(0.0f, 1.0f, 0.0f, 1.0e9f);	// None: far below everything
-	float smoothedHeight = -1.0e9f;
-	glm::vec2 smoothedSlope = glm::vec2(0.0f);
 };

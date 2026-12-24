@@ -31,6 +31,7 @@ uniform DirectionalLight directionalLight;
 #include "gi.glsl"               // Ambient light from the global illumination probes
 uniform sampler2DArray directionalShadowMap;
 uniform sampler2DArray directionalShadowColorMap;
+#include "shadow_filter.glsl"
 uniform mat4 directionalLightTransform[4];
 uniform float cascadeSplits[4];
 uniform int shadowCascadeCount;
@@ -45,25 +46,8 @@ uniform float foliageRadius; ///< Bounding radius of the leaves mesh: crown occl
 uniform bool debugLODColoring;
 uniform vec3 lodDebugColor;
 
-vec2 poissonDisk[16] = vec2[](
-   vec2( -0.94201624, -0.39906216 ), vec2( 0.94558609, -0.76890725 ),
-   vec2( -0.094184101, -0.92938870 ), vec2( 0.34495938, 0.29387760 ),
-   vec2( -0.91588581, 0.45771432 ), vec2( -0.81544232, -0.87912464 ),
-   vec2( -0.38277543, 0.27676845 ), vec2( 0.97484398, 0.75648379 ),
-   vec2( 0.44323325, -0.97511554 ), vec2( 0.53742981, -0.47373420 ),
-   vec2( -0.65476012, -0.051443273 ), vec2( -0.43701662, -0.81599235 ),
-   vec2( 0.60288572, 0.44872051 ), vec2( -0.21151840, -0.36960612 ),
-   vec2( -0.54245971, 0.48821213 ), vec2( -0.34613928, -0.64444749 )
-);
-
-float random(vec3 seed, int i) {
-    vec4 seed4 = vec4(seed, i);
-    float dot_product = dot(seed4, vec4(12.9898, 78.233, 45.164, 94.673));
-    return fract(sin(dot_product) * 43758.5453);
-}
-
-/// Cascade lookup of shader.frag (normal offset + slope-scaled bias, rotated Poisson PCF) with half
-/// the taps: impostors are always far away, the rotation noise is below a pixel there
+/// Cascade lookup of shader.frag (normal offset + slope-scaled bias) with the quick
+/// filter: impostors are always far away
 float ShadowAtLayer(int layer, vec3 fragPos, vec3 normal, vec3 lightDir)
 {
     float texelSizeWS = shadowCascadeTexel[layer];
@@ -81,18 +65,7 @@ float ShadowAtLayer(int layer, vec3 fragPos, vec3 normal, vec3 lightDir)
     float biasWS = clamp(texelSizeWS * (1.4 + tanTheta * 2.0), 0.01, 4.0);
     float bias = biasWS / shadowCascadeDepthRange[layer];
 
-    float angle = random(fragPos, 0) * 6.283185;
-    float s = sin(angle), c = cos(angle);
-    mat2 rot = mat2(c, s, -s, c);
-    vec2 texelSize = 1.0 / texSize;
-
-    float shadow = 0.0;
-    for (int i = 0; i < 16; i += 2) {
-        vec3 samplePos = vec3(projCoords.xy + rot * poissonDisk[i] * texelSize * 0.8, layer);
-        float pcfDepth = texture(directionalShadowMap, samplePos).r;
-        if (projCoords.z - bias > pcfDepth) shadow += texture(directionalShadowColorMap, samplePos).r;
-    }
-    shadow /= 8.0;
+    float shadow = SunShadowFast(projCoords.xy, layer, projCoords.z - bias, texSize);
 
     if (layer == shadowCascadeCount - 1) {
         float edgeFade = min(min(smoothstep(0.0, 0.1, projCoords.x), smoothstep(0.0, 0.1, 1.0 - projCoords.x)),

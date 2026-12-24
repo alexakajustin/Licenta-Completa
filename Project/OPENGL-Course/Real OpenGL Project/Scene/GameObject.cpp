@@ -454,7 +454,7 @@ void GameObject::RenderSingle(GLint uniformModel, GLint uniformSpecularIntensity
 		{
 			// Cache uniform locations (done once per shader program)
 			static GLuint cachedShaderID = 0;
-			static GLint uLayerCount = -1;
+			static GLint uLayerCount = -1, uLayerOpaqueBits = -1;
 			static GLint uLayerSamplers[MAX_TEXTURE_LAYERS];
 			static GLint uLayerNormalSamplers[MAX_TEXTURE_LAYERS];
 			static GLint uLayerDisplacementSamplers[MAX_TEXTURE_LAYERS];
@@ -466,6 +466,7 @@ void GameObject::RenderSingle(GLint uniformModel, GLint uniformSpecularIntensity
 			{
 				cachedShaderID = shaderID;
 				uLayerCount = glGetUniformLocation(shaderID, "textureLayerCount");
+				uLayerOpaqueBits = glGetUniformLocation(shaderID, "layerOpaqueBits");
 				for (int i = 0; i < MAX_TEXTURE_LAYERS; i++)
 				{
 					char buf[128];
@@ -507,6 +508,9 @@ void GameObject::RenderSingle(GLint uniformModel, GLint uniformSpecularIntensity
 				if (textureLayers[li].texture) count = li + 1; else break;
 			}
 			glUniform1i(uLayerCount, count);
+			int opaqueBits = 0;
+			for (int li = 0; li < count; li++) if (!textureLayers[li].texture->HasCutoutAlpha()) opaqueBits |= 1 << li;
+			glUniform1i(uLayerOpaqueBits, opaqueBits);
 
 			// The layers' masks (Terrain Layer Mask): shader storage 11, which layers have one
 			{
@@ -759,6 +763,16 @@ void GameObject::SetCPUMeshData(std::shared_ptr<MeshData> data)
 	} else {
 		customBoundsDirty = true;
 	}
+	SetDirty();
+}
+
+void GameObject::SetCPUMeshData(std::shared_ptr<MeshData> data, const glm::vec3& boundsMin, const glm::vec3& boundsMax)
+{
+	cpuMeshData = std::move(data);
+	hasCustomMesh = cpuMeshData != nullptr;
+	customMeshMin = boundsMin;
+	customMeshMax = boundsMax;
+	customBoundsDirty = !hasCustomMesh;
 	SetDirty();
 }
 

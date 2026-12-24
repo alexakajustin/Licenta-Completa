@@ -14,6 +14,8 @@
 #include "Rendering/Material.h"
 #include "Rendering/MeshData.h"
 
+class StagingBuffer;
+
 class Model
 {
 public:
@@ -26,6 +28,10 @@ public:
 	bool IsReady() const { return isGPUReady; }
 	bool IsCPUReady() const { return isCPUReady; }
 	bool IsFailed() const { return loadFailed; }
+
+	// How many meshes a model file has, from the header of its binary cache, without loading it.
+	// 0 if there is no cache yet
+	static unsigned int PeekMeshCount(const std::string& fileName);
 	
 	float GetLoadProgress() const { return loadProgress.load(); }
 	void SetLoadProgress(float p) { loadProgress.store(p); }
@@ -63,23 +69,28 @@ private:
 	std::vector <std::string> meshNames;
 	std::vector <Texture*> textureList;
 	std::vector <Texture*> normalMapList;
+	std::vector <Texture*> embeddedTextures;	// The model's own; the others are TextureCache's
 	std::vector <Material*> materialList;
 	std::vector<unsigned int> meshToTex;
 	std::vector<MeshData> meshDataList;
 
-	bool isCPUReady = false;
-	bool isGPUReady = false;
-	bool loadFailed = false;
+	std::atomic<bool> isCPUReady{false};
+	std::atomic<bool> isGPUReady{false};
+	std::atomic<bool> loadFailed{false};
 	
 	std::atomic<float> loadProgress{0.0f};
 	
-	struct IntermediateMeshData {
-		std::vector<GLfloat> vertices;
-		std::vector<unsigned int> indices;
+	// The loader thread's meshes, until LoadModelGPU moves them to the lists above (the main
+	// thread may look at those at any time)
+	struct LoadedMesh {
+		MeshData data;
+		glm::vec3 min, max;
 		unsigned int materialIndex;
 		std::string name;
+		Mesh* mesh = nullptr;	// Uploaded already
 	};
-	std::vector<IntermediateMeshData> intermediateMeshes;
+	void UploadMeshes(StagingBuffer& staging);
+	std::vector<LoadedMesh> loadedMeshes;
 
 	glm::vec3 minBound = glm::vec3(1e10);
 	glm::vec3 maxBound = glm::vec3(-1e10);

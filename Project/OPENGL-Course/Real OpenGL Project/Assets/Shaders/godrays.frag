@@ -4,6 +4,7 @@ out vec4 FragColor;
 
 in vec2 TexCoord;
 in vec3 WorldDir;
+flat in float seen;           // Part of the sun's disc that can be seen (godrays.vert)
 
 uniform sampler2D depthMap;
 uniform sampler2D cloudMask;  // Accumulated sky, alpha = cloud transmittance
@@ -27,8 +28,8 @@ const int NUM_SAMPLES = 80;
 // so the radial blur turns the gaps between clouds into crepuscular rays
 float SkyLight(vec2 uv)
 {
-    if (texture(depthMap, uv).r < 1.0) return 0.0;
-    return useCloudMask == 1 ? texture(cloudMask, uv).a : 1.0;
+    if (textureLod(depthMap, uv, 0.0).r < 1.0) return 0.0;
+    return useCloudMask == 1 ? textureLod(cloudMask, uv, 0.0).a : 1.0;
 }
 
 float Hash1(float n) { return fract(sin(n * 127.1 + 11.7) * 43758.5453); }
@@ -46,17 +47,11 @@ float Around(float turn, float cells)
 // flare up when it comes out from behind a tree or a cloud
 vec3 SunRays(vec2 sunUV)
 {
+    if (seen <= 0.001) return vec3(0.0);
     vec2 aspect = vec2(textureSize(depthMap, 0));
     aspect /= aspect.y;
     float unit = abs(projection[1][1]) * 0.5;               // Screen heights per radian
     float disc = 0.0047 * sunSize * unit;
-    float seen = 0.0;
-    for (int k = 0; k < 16; k++) {
-        float a = float(k) * 2.39996, d = sqrt((float(k) + 0.5) / 16.0) * disc;
-        vec2 uv = sunUV + vec2(cos(a), sin(a)) * d / aspect;
-        if (all(greaterThan(uv, vec2(0.0))) && all(lessThan(uv, vec2(1.0)))) seen += SkyLight(uv) / 16.0;
-    }
-    if (seen <= 0.001) return vec3(0.0);
     vec2 v = (TexCoord - sunUV) * aspect;
     float degrees = length(v) / unit * 57.2958, turn = atan(v.y, v.x) / 6.2831853 + 0.5;
     float needles = pow(Around(turn, 61.0) * Around(turn, 149.0), 1.6) * exp(-degrees / 3.0)
@@ -94,8 +89,12 @@ void main()
     float illuminationDecay = 1.0;
     float visibility = 0.0;
 
-    // 3. Ray march from current pixel towards sun
-    for (int i = 0; i < NUM_SAMPLES; i++)
+    // 3. Distance falloff from sun center: where it is 0 there is nothing to march for
+    float dist = length(TexCoord - sunScreenPos);
+    float falloff = 1.0 - smoothstep(0.0, 1.2, dist); // smoothstep needs edge0 < edge1
+
+    // 4. Ray march from current pixel towards sun
+    for (int i = 0; i < NUM_SAMPLES && falloff > 0.0; i++)
     {
         texCoord -= deltaTexCoord;
         // Off-screen samples would read clamped edge texels and streak the border
@@ -104,10 +103,6 @@ void main()
 
         illuminationDecay *= decay;
     }
-
-    // 4. Distance falloff from sun center
-    float dist = length(TexCoord - sunScreenPos);
-    float falloff = 1.0 - smoothstep(0.0, 1.2, dist); // smoothstep needs edge0 < edge1
 
     // 5. Sun Disk
     float wdots = dot(normalize(WorldDir), sunDir);

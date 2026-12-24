@@ -171,6 +171,9 @@
     <ClCompile Include="Rendering\PlanarReflection.cpp">
       <Filter>Rendering</Filter>
     </ClCompile>
+    <ClCompile Include="Rendering\WaterMirrorLevel.cpp">
+      <Filter>Rendering</Filter>
+    </ClCompile>
     <ClCompile Include="Rendering\SkyPass.cpp">
       <Filter>Rendering</Filter>
     </ClCompile>
@@ -178,6 +181,27 @@
       <Filter>Rendering</Filter>
     </ClCompile>
     <ClCompile Include="Editor\DebugOverlay.cpp">
+      <Filter>Editor</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\RenderScale.cpp">
+      <Filter>Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\GraphicsPresets.cpp">
+      <Filter>Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="Core\CrashReport.cpp">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="Core\FramePacer.cpp">
+      <Filter>Core</Filter>
+    </ClCompile>
+    <ClCompile Include="Editor\EditorLog.cpp">
+      <Filter>Editor</Filter>
+    </ClCompile>
+    <ClCompile Include="Editor\EditorTheme.cpp">
+      <Filter>Editor</Filter>
+    </ClCompile>
+    <ClCompile Include="Editor\EditorSession.cpp">
       <Filter>Editor</Filter>
     </ClCompile>
     <ClCompile Include="Editor\EditorUI.cpp">
@@ -357,6 +381,12 @@
     <ClCompile Include="Tests\RiverChannelTests.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="Tests\WaterMirrorTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Tests\AssetLoadingTests.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="Tests\WorldRiversTests.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -401,6 +431,15 @@
     </ClCompile>
     <ClCompile Include="Core\GpuDispatch.cpp">
       <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Core\ParallelLoad.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\TextureCache.cpp">
+      <Filter>Rendering</Filter>
+    </ClCompile>
+    <ClCompile Include="Rendering\StagingBuffer.cpp">
+      <Filter>Rendering</Filter>
     </ClCompile>
     <ClCompile Include="Procedural\TerrainChunks.cpp">
       <Filter>Source Files</Filter>
@@ -2422,6 +2461,9 @@
     <ClInclude Include="Rendering\PlanarReflection.h">
       <Filter>Rendering</Filter>
     </ClInclude>
+    <ClInclude Include="Rendering\WaterMirrorLevel.h">
+      <Filter>Rendering</Filter>
+    </ClInclude>
     <ClInclude Include="Rendering\SkyPass.h">
       <Filter>Rendering</Filter>
     </ClInclude>
@@ -2430,6 +2472,27 @@
     </ClInclude>
     <ClInclude Include="Scene\AssetManager.h">
       <Filter>Scene</Filter>
+    </ClInclude>
+    <ClInclude Include="Rendering\RenderScale.h">
+      <Filter>Rendering</Filter>
+    </ClInclude>
+    <ClInclude Include="Rendering\GraphicsPresets.h">
+      <Filter>Rendering</Filter>
+    </ClInclude>
+    <ClInclude Include="Core\CrashReport.h">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="Core\FramePacer.h">
+      <Filter>Core</Filter>
+    </ClInclude>
+    <ClInclude Include="Editor\EditorLog.h">
+      <Filter>Editor</Filter>
+    </ClInclude>
+    <ClInclude Include="Editor\EditorTheme.h">
+      <Filter>Editor</Filter>
+    </ClInclude>
+    <ClInclude Include="Editor\EditorSession.h">
+      <Filter>Editor</Filter>
     </ClInclude>
     <ClInclude Include="Editor\EditorUI.h">
       <Filter>Editor</Filter>
@@ -2676,6 +2739,18 @@
     </ClInclude>
     <ClInclude Include="Core\GpuDispatch.h">
       <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Core\ParallelLoad.h">
+      <Filter>Source Files</Filter>
+    </ClInclude>
+    <ClInclude Include="Rendering\TextureCache.h">
+      <Filter>Rendering</Filter>
+    </ClInclude>
+    <ClInclude Include="Rendering\StagingBuffer.h">
+      <Filter>Rendering</Filter>
+    </ClInclude>
+    <ClInclude Include="Rendering\MeshUpload.h">
+      <Filter>Rendering</Filter>
     </ClInclude>
     <ClInclude Include="Procedural\TerrainChunks.h">
       <Filter>Source Files</Filter>

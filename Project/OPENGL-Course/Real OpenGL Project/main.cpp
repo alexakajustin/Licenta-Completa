@@ -38,6 +38,7 @@ extern "C" {
 #include <GLFW/glfw3.h>
 #include <cstdio>
 #include "Core/AssetManager.h"
+#include "Core/GpuDispatch.h"
 #include "Core/ServiceLocator.h"
 
 int main(int argc, char** argv)
@@ -79,6 +80,8 @@ int main(int argc, char** argv)
 		return -1;
 	}
 
+	GpuDispatch::SetMainThread();	// As in the application
+
 	// Print GPU info for test diagnostics
 	const char* renderer = (const char*)glGetString(GL_RENDERER);
 	const char* vendor   = (const char*)glGetString(GL_VENDOR);
@@ -96,6 +99,8 @@ int main(int argc, char** argv)
 	int testResult = ctx.run();
 
 	// --- Cleanup ---
+	// Models still loading wait for this thread to upload them: the program would never end
+	assetManager.WaitForAll();
 	glfwDestroyWindow(testWindow);
 	glfwTerminate();
 
@@ -107,6 +112,9 @@ int main(int argc, char** argv)
 // Normal Editor Entry Point (Debug / Release configurations)
 // =====================================================================
 #include "Application.h"
+#include "Core/CrashReport.h"
+#include "Editor/EditorLog.h"
+#include <filesystem>
 #include <iostream>
 #include <GL/glew.h>
 #include "Core/AssetManager.h"
@@ -114,12 +122,30 @@ int main(int argc, char** argv)
 
 using namespace std;
 
+static void FindProjectFolder()
+{
+	std::error_code error;
+	wchar_t exe[MAX_PATH] = L"";
+	GetModuleFileNameW(nullptr, exe, MAX_PATH);
+	for (const std::filesystem::path& start : { std::filesystem::current_path(error), std::filesystem::path(exe).parent_path() })
+		for (std::filesystem::path folder = start; !folder.empty(); folder = folder.parent_path()) {
+			if (std::filesystem::exists(folder / "Assets" / "Shaders", error)) { std::filesystem::current_path(folder, error); return; }
+			if (folder == folder.parent_path()) break;
+		}
+	MessageBoxA(nullptr, "The Assets folder was not found.\n\nThe program has to stay inside the project's folder, or next to its Assets and Shaders folders.", "RAMY Engine", MB_OK | MB_ICONERROR);
+}
+
 int main()
 {
 	// Ensure the flags are not stripped by the linker
 	volatile DWORD forceNvidia = NvOptimusEnablement;
 	volatile int forceAmd = AmdPowerXpressRequestHighPerformance;
 	(void)forceNvidia; (void)forceAmd;
+
+	// The assets are found from the project folder: start there wherever the program was started from
+	FindProjectFolder();
+	CrashReport::Install();
+	EditorLog::Capture("ramy.log");
 
 	static AssetManager assetManager;
 	ServiceLocator::Provide(&assetManager);

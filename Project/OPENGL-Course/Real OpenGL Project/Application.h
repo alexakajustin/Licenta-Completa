@@ -15,6 +15,12 @@
 #include "Editor/NodeEditorUI.h"
 #include "Editor/NodeBuilderUI.h"
 #include "Editor/ScriptEditor.h"
+#include "Editor/EditorSession.h"
+#include "Core/FramePacer.h"
+#include "Rendering/RenderScale.h"
+#include <functional>
+#include <memory>
+#include <string>
 #include "Rendering/Texture.h"
 #include "Rendering/Material.h"
 #include "Lighting/DirectionalLight.h"
@@ -68,7 +74,14 @@ public:
 	 */
 	void Shutdown();
 
+	// Called when a frame is drawn, before it is shown (the editor's test looks at it)
+	std::function<void(int frame, Application& app)> onFrame;
+	EditorUI& GetEditor() { return editorUI; }
+	SceneManager& GetScene() { return sceneManager; }
+	GLFWwindow* GetWindow() { return mainWindow.getWindow(); }
+
 private:
+	int frameNumber = 0;
 	// ========== Play Mode ==========
 	enum class PlayState { EditMode, PlayMode };
 	PlayState playState = PlayState::EditMode;
@@ -140,10 +153,7 @@ private:
 	// Viewport FBO
 	void InitViewportFBO();
 	void ResizeViewportFBO(int width, int height);
-	void SetupDockSpace();
-	void SetupModernTheme();
 	void RenderImGuiPlatformWindows();
-	void SetupModernNodeTheme();
 	GLuint viewportFBO = 0;
 	SkyPass viewportSky, reflectionSky; // The ray-marched sky of each view, with its own history
 	PlanarReflection planarReflection;  // The scene mirrored in the water nearest the camera
@@ -208,8 +218,29 @@ private:
 	GLfloat lastTime;
 
 	// Window tracking
-	int lastWindowWidth = 0;
-	int lastWindowHeight = 0;
+	int displayWidth = 0, displayHeight = 0;	// Of the viewport on the screen; the scene may be drawn smaller
+	RenderScale renderScale;
+	FramePacer framePacer;
+	bool vsyncApplied = true;
+
+	// The scene as a document
+	EditorSession session;
+	EditorUI::SceneAction nextSceneAction = EditorUI::SceneAction::None;	// Agreed to: runs at the end of the frame
+	std::string nextScenePath;
+	std::string windowTitle;
+	bool SaveSceneFile(bool chooseName);	// False: not saved (cancelled, failed, playing)
+	void NewScene();
+	void OpenScene(const std::string& path, const std::function<void(float, float, const std::string&)>& progress);
+	void SceneReplaced(const std::string& path);
+	bool SurfaceAt(const glm::vec2& at, glm::vec3& hit);	// World position drawn at a point of the viewport
+
+	std::unique_ptr<GraphicsSettings> savedSettings;	// As they are in the file
+	float settingsChangedFor = 0.0f;
+	void SaveChangedSettings();
+
+	float themeScale = 0.0f, themeMonitor = 0.0f;
+	bool themePlaying = false;
+	void UpdateTheme();
 
 	// Projection
 	glm::mat4 projection;

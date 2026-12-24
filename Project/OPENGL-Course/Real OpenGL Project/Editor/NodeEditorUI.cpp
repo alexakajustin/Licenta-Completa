@@ -243,29 +243,12 @@ NodeEditorAction NodeEditorUI::Render(SceneManager& scene, Texture* defaultTex, 
 
 	NodeEditorAction action = NodeEditorAction::None;
 
-	ImVec2 displaySize = ImGui::GetIO().DisplaySize;
-	float menuHeight = ImGui::GetFrameHeight();
-	ImVec2 pos(displaySize.x - uiState.rightWidth, menuHeight);
-	ImVec2 size(uiState.rightWidth, (displaySize.y - menuHeight) * uiState.rightHeightRatio);
-	if (uiState.maximizedWindowID == 4) {
-		pos = ImVec2(0, menuHeight);
-		size = ImVec2(displaySize.x, displaySize.y - menuHeight);
-	} else if (uiState.maximizedWindowID != -1) {
-		return NodeEditorAction::None;
-	}
-	ImGui::SetNextWindowPos(ImVec2(pos.x + ImGui::GetMainViewport()->Pos.x, pos.y + ImGui::GetMainViewport()->Pos.y), ImGuiCond_Always);
-	ImGui::SetNextWindowSize(size, ImGuiCond_Always);
-
-	ImGuiWindowFlags windowFlags = ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
-		ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 8.0f));
+	if (uiState.focusNodeEditor) { ImGui::SetNextWindowFocus(); uiState.focusNodeEditor = false; }
+	const ImGuiWindowFlags windowFlags = ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 	bool nodeEditorOpen = ImGui::Begin("Node Editor", &uiState.isNodeEditorOpen, windowFlags);
-	ImGui::PopStyleVar();
 
 	if (nodeEditorOpen)
 	{
-		uiState.CheckMaximize(4);
-
 		if (ImGui::BeginMenuBar())
 		{
 			if (ImGui::BeginMenu("File"))

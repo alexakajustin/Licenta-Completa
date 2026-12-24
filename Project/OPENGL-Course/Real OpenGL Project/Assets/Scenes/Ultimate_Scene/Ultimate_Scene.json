@@ -1,17 +1,17 @@
 {
     "camera": {
         "front": [
-            0.4987820088863373,
-            0.06975647062063217,
-            -0.8639158606529236
+            0.3033304214477539,
+            -0.10018806159496307,
+            -0.9476038217544556
         ],
-        "pitch": 4.0,
+        "pitch": -5.75,
         "position": [
-            289.0,
-            241.0,
-            109.0
+            276.46600341796875,
+            244.24545288085938,
+            123.2390365600586
         ],
-        "yaw": -60.0
+        "yaw": -432.25
     },
     "instancedGroups": [
         {
@@ -117,17 +117,17 @@
     ],
     "lights": [
         {
-            "ambientIntensity": 0.75,
+            "ambientIntensity": 1.0,
             "color": [
                 1.0,
-                0.8199999928474426,
-                0.6000000238418579
+                0.529294490814209,
+                0.2904290556907654
             ],
             "diffuseIntensity": 2.5999999046325684,
             "direction": [
-                -0.4120275378227234,
-                -0.11320321261882782,
-                0.904111921787262
+                -0.4056312143802643,
+                -0.20791170001029968,
+                0.8900764584541321
             ],
             "name": "Sun",
             "type": "Directional"
@@ -135,7 +135,7 @@
     ],
     "nodeGraphs": {
         "activeTabIndex": 0,
-        "nextId": 34792,
+        "nextId": 35510,
         "tabs": [
             {
                 "graph": {
@@ -181,7 +181,7 @@
                             "start": 34072
                         }
                     ],
-                    "nextId": 34792,
+                    "nextId": 35510,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -256,7 +256,7 @@
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 236.60000610351562,
+                                    "heightMax": 236.60000610351563,
                                     "heightMin": 235.3000030517578,
                                     "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
@@ -726,7 +726,7 @@
                             "start": 8511
                         }
                     ],
-                    "nextId": 34792,
+                    "nextId": 35510,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -801,7 +801,7 @@
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 236.60000610351562,
+                                    "heightMax": 236.60000610351563,
                                     "heightMin": 235.3000030517578,
                                     "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
@@ -1269,7 +1269,7 @@
                             "comparison": 1,
                             "editorPos": [
                                 684.75146484375,
-                                555.4214477539062
+                                555.4214477539063
                             ],
                             "id": 5078,
                             "in": {
@@ -1641,7 +1641,7 @@
                             "start": 20151
                         }
                     ],
-                    "nextId": 34792,
+                    "nextId": 35510,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -1716,7 +1716,7 @@
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 236.60000610351562,
+                                    "heightMax": 236.60000610351563,
                                     "heightMin": 235.3000030517578,
                                     "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
@@ -1814,7 +1814,7 @@
                             "count": 40000,
                             "editorPos": [
                                 361.0,
-                                -989.1001586914062
+                                -989.1001586914063
                             ],
                             "id": 5104,
                             "in": {
@@ -2045,7 +2045,7 @@
                             "comparison": 0,
                             "editorPos": [
                                 1132.0,
-                                -784.9002075195312
+                                -784.9002075195313
                             ],
                             "id": 5150,
                             "in": {
@@ -2184,7 +2184,7 @@
                             "comparison": 1,
                             "editorPos": [
                                 813.0,
-                                -532.5003051757812
+                                -532.5003051757813
                             ],
                             "id": 5177,
                             "in": {
@@ -2729,7 +2729,7 @@
                             "comparison": 0,
                             "editorPos": [
                                 1132.0,
-                                821.8999633789062
+                                821.8999633789063
                             ],
                             "id": 5282,
                             "in": {
@@ -2844,7 +2844,7 @@
                             "deletionVolumes": [],
                             "editorPos": [
                                 2055.0,
-                                18.300003051757812
+                                18.300003051757813
                             ],
                             "id": 8929,
                             "in": {
@@ -3192,7 +3192,7 @@
                             "start": 9067
                         }
                     ],
-                    "nextId": 34792,
+                    "nextId": 35510,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -3267,7 +3267,7 @@
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 236.60000610351562,
+                                    "heightMax": 236.60000610351563,
                                     "heightMin": 235.3000030517578,
                                     "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
@@ -4040,7 +4040,7 @@
                             "start": 20176
                         }
                     ],
-                    "nextId": 34792,
+                    "nextId": 35510,
                     "nodes": [
                         {
                             "cachedMatColor": [
@@ -4115,7 +4115,7 @@
                                 },
                                 {
                                     "blendMode": 1,
-                                    "heightMax": 236.60000610351562,
+                                    "heightMax": 236.60000610351563,
                                     "heightMin": 235.3000030517578,
                                     "invert": true,
                                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
@@ -4513,7 +4513,7 @@
                     "breakRepetition": true,
                     "displacementMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_disp_4k.jpg",
                     "displacementScale": 0.05000000074505806,
-                    "heightMax": 236.60000610351562,
+                    "heightMax": 236.60000610351563,
                     "heightMin": 235.3000030517578,
                     "invert": true,
                     "normalMapPath": "Assets\\Textures\\Ultimate_Scene\\rocky_trail\\rocky_trail_nor_gl_4k.jpg",
@@ -6039,28 +6039,28 @@
                     1.0,
                     1.0
                 ],
-                "material_foamDistance": 0.3,
-                "material_fresnelPower": 3.4,
-                "material_normalStrength": 0.05,
+                "material_foamDistance": 0.30000001192092896,
+                "material_fresnelPower": 3.4000000953674316,
+                "material_normalStrength": 0.05000000074505806,
                 "material_shininessOverride": 256.0,
                 "material_specularIntensityOverride": 3.0,
                 "material_waterColorDeep": [
-                    0.01,
-                    0.018,
-                    0.014,
-                    0.949
+                    0.009999999776482582,
+                    0.017999999225139618,
+                    0.014000000432133675,
+                    0.9490000009536743
                 ],
                 "material_waterColorShallow": [
-                    0.038,
-                    0.048,
-                    0.035,
-                    0.702
+                    0.03799999877810478,
+                    0.04800000041723251,
+                    0.03500000014901161,
+                    0.7020000219345093
                 ],
-                "material_waterDepthScale": 0.3,
+                "material_waterDepthScale": 0.30000001192092896,
                 "material_waterNormalMap": "Assets/Textures/Water/normal.png",
-                "material_waveScale": 0.74,
+                "material_waveScale": 0.7400000095367432,
                 "material_waveSpeed": 1.0,
-                "material_waveStrength": 0.06,
+                "material_waveStrength": 0.05999999865889549,
                 "shader_frag": "Assets/Shaders/river.frag",
                 "shader_tcs": "Assets/Shaders/river.tcs",
                 "shader_tes": "Assets/Shaders/river.tes",
@@ -6123,28 +6123,28 @@
                     1.0,
                     1.0
                 ],
-                "material_foamDistance": 0.3,
-                "material_fresnelPower": 3.4,
-                "material_normalStrength": 0.05,
+                "material_foamDistance": 0.30000001192092896,
+                "material_fresnelPower": 3.4000000953674316,
+                "material_normalStrength": 0.05000000074505806,
                 "material_shininessOverride": 256.0,
                 "material_specularIntensityOverride": 3.0,
                 "material_waterColorDeep": [
-                    0.01,
-                    0.018,
-                    0.014,
-                    0.949
+                    0.009999999776482582,
+                    0.017999999225139618,
+                    0.014000000432133675,
+                    0.9490000009536743
                 ],
                 "material_waterColorShallow": [
-                    0.038,
-                    0.048,
-                    0.035,
-                    0.702
+                    0.03799999877810478,
+                    0.04800000041723251,
+                    0.03500000014901161,
+                    0.7020000219345093
                 ],
-                "material_waterDepthScale": 0.3,
+                "material_waterDepthScale": 0.30000001192092896,
                 "material_waterNormalMap": "Assets/Textures/Water/normal.png",
-                "material_waveScale": 0.74,
+                "material_waveScale": 0.7400000095367432,
                 "material_waveSpeed": 1.0,
-                "material_waveStrength": 0.06,
+                "material_waveStrength": 0.05999999865889549,
                 "shader_frag": "Assets/Shaders/water.frag",
                 "shader_tcs": "Assets/Shaders/water.tcs",
                 "shader_tes": "Assets/Shaders/water.tes",

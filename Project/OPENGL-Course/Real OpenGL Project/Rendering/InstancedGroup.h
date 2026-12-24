@@ -68,7 +68,7 @@ public:
 		float detailDensity = 1.0f;
 		float detailMaxDistance = 1.0e9f;       // Detail foliage ends here (shadows, reflections)
 		int phase = 2;                          // 0/1: two-phase occlusion culling, 2: single pass
-		bool sphereCull = false;                // Omni shadows: distance to lightPos instead of the frustum
+		bool sphereCull = false;                // Omni shadows: distance to lightPos as well as the frustum of the cube face
 		glm::vec3 lightPos = glm::vec3(0.0f);
 		GLuint hizTexture = 0;                  // Camera pass occlusion (0 = off)
 		glm::vec2 screenSize = glm::vec2(0.0f);
@@ -94,6 +94,16 @@ public:
 		Texture* normalMap = nullptr,
 		const std::vector<TextureLayer>& textureLayers = {});
 
+	// The two halves of Setup, for a group that may be replaced before it is ever drawn: everything
+	// but the GPU's copy, and that. It must not be drawn in between
+	void Prepare(Mesh* sharedMesh,
+		std::vector<PackedInstance> instances,
+		Material* material = nullptr,
+		Texture* texture = nullptr,
+		Texture* normalMap = nullptr,
+		const std::vector<TextureLayer>& textureLayers = {});
+	void Upload();	// Nothing to do if it is on the GPU already
+
 	// Camera passes: cull on the GPU, then draw every LOD with the material's shader
 	void CullAndDraw(GLuint cullShaderID, Shader& renderShader, const CullPass& pass,
 		const glm::mat4& projection, const glm::mat4& view, const GraphicsSettings* gs);
@@ -105,7 +115,7 @@ public:
 
 	// Per-frame: cull against light sphere and draw into omni (point/spot) shadow map
 	void CullAndDrawShadowOmni(GLuint cullShaderID, Shader& shadowShader,
-		const glm::vec3& lightPos, float farPlane,
+		const glm::vec3& lightPos, float farPlane, const glm::mat4& faceViewProj,
 		const glm::vec3& cameraPos, const GraphicsSettings* gs, float time);
 
 	// LOD configuration (level 1 or 2; LOD0 is the shared mesh)
@@ -265,6 +275,7 @@ private:
 
 	// Internal helpers
 	void SetupChunking(const std::vector<PackedInstance>& instances);
+	bool uploadPending = false;	// Prepared, not uploaded
 	void BinChunks(const std::vector<PackedInstance>& instances, std::vector<std::vector<PackedInstance>>& bins); // CPU
 	void UploadChunks(const std::vector<std::vector<PackedInstance>>& bins); // GL
 	void SetupFlat(const std::vector<PackedInstance>& instances);

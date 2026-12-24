@@ -169,14 +169,13 @@ bool GlobalIllumination::LightingChanged(DirectionalLight& sun, PointLight* poin
 
 void GlobalIllumination::Invalidate()
 {
-	for (auto& l : levels) { l.valid = false; l.dirty = true; }
+	for (auto& l : levels) { l.valid = false; l.signature = 0; }
 	if (probeBuffer) {
 		const GLuint zero = 0;
 		glBindBuffer(GL_SHADER_STORAGE_BUFFER, probeBuffer);
 		glClearBufferData(GL_SHADER_STORAGE_BUFFER, GL_R32UI, GL_RED_INTEGER, GL_UNSIGNED_INT, &zero);
 		glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
 	}
-	sceneSignature = 0;
 	warmupFrames = WARMUP_FRAMES;
 }
 
@@ -197,34 +196,50 @@ glm::vec3 GlobalIllumination::DesiredLevelMin(int level, const glm::vec3& camera
 	return center - extent * 0.5f;
 }
 
-// What the voxels show: every object's place and size, the instanced groups' instances
-uint64_t GlobalIllumination::SceneSignature(SceneManager& scene)
+// What Voxelize draws of the scene (a mesh that is neither glass nor water)
+static bool IsVoxelized(GameObject* obj)
 {
-	uint64_t h = 1469598103934665603ull;
-	auto Mix = [&](const void* data, size_t bytes) {
+	if (!obj || !obj->GetVisible() || (!obj->GetMesh() && !obj->GetModel())) return false;
+	Material* mat = obj->GetMaterial();
+	return !(mat && mat->GetAlpha() < 0.5f) && !SceneManager::IsWaterObject(obj);
+}
+
+// What each level's voxels show: the place and size of the objects in its box, the instanced
+// groups' instances. Something moving makes only the levels it is in out of date
+void GlobalIllumination::LevelSignatures(SceneManager& scene, const glm::vec3& cameraPos, uint64_t* signatures)
+{
+	const int count = config.levels;
+	glm::vec3 lo[MAX_LEVELS], hi[MAX_LEVELS];
+	auto Mix = [](uint64_t& h, const void* data, size_t bytes) {
 		const unsigned char* p = (const unsigned char*)data;
 		for (size_t i = 0; i < bytes; i++) h = (h ^ p[i]) * 1099511628211ull;
 	};
-	for (auto* obj : scene.GetObjects()) {
-		if (!obj || !obj->GetVisible()) continue;
-		glm::vec3 bmin, bmax;
-		obj->GetWorldBounds(bmin, bmax);
-		Mix(&bmin, sizeof(bmin));
-		Mix(&bmax, sizeof(bmax));
-		Material* m = obj->GetMaterial();
-		glm::vec3 c = m ? m->GetColorRGB() : glm::vec3(1.0f);
-		Mix(&c, sizeof(c));
-	}
+	uint64_t groups = 1469598103934665603ull;
 	for (auto* g : scene.GetInstancedGroups()) {
 		if (!g) continue;
 		uint32_t n = g->GetTotalCount();
-		Mix(&n, sizeof(n));
+		Mix(groups, &n, sizeof(n));
 		if (!g->cpuInstances.empty()) {
-			Mix(&g->cpuInstances.front(), sizeof(InstancedGroup::PackedInstance));
-			Mix(&g->cpuInstances.back(), sizeof(InstancedGroup::PackedInstance));
+			Mix(groups, &g->cpuInstances.front(), sizeof(InstancedGroup::PackedInstance));
+			Mix(groups, &g->cpuInstances.back(), sizeof(InstancedGroup::PackedInstance));
 		}
 	}
-	return h;
+	for (int l = 0; l < count; l++) {
+		lo[l] = DesiredLevelMin(l, cameraPos);
+		hi[l] = lo[l] + GetVoxelSize(l) * config.resolution;
+		signatures[l] = groups;
+	}
+	for (auto* obj : scene.GetObjects()) {
+		if (!IsVoxelized(obj)) continue;
+		glm::vec3 box[2];
+		obj->GetWorldBounds(box[0], box[1]);
+		const glm::vec3 colour = obj->GetMaterial() ? obj->GetMaterial()->GetColorRGB() : glm::vec3(1.0f);
+		for (int l = 0; l < count; l++) {
+			if (glm::any(glm::lessThan(box[1], lo[l])) || glm::any(glm::greaterThan(box[0], hi[l]))) continue;
+			Mix(signatures[l], box, sizeof(box));
+			Mix(signatures[l], &colour, sizeof(colour));
+		}
+	}
 }
 
 // =====================================================================
@@ -334,16 +349,9 @@ void GlobalIllumination::Voxelize(int l, SceneManager& scene, const glm::vec3& c
 	glUniform2f(tilingLoc, 1.0f, 1.0f);
 	glUniform2f(offsetLoc, 0.0f, 0.0f);
 	for (auto* obj : scene.GetObjects()) {
-		if (!obj || !obj->GetVisible()) continue;
+		if (!IsVoxelized(obj)) continue;
 		Mesh* mesh = obj->GetMesh();
 		Model* model = obj->GetModel();
-		if (!mesh && !model) continue;
-		Material* mat = obj->GetMaterial();
-		if (mat && mat->GetAlpha() < 0.5f) continue; // Glass, transparent decals
-		if (mat && mat->GetShader()) {
-			const std::string& v = mat->GetShader()->GetVertexPath();
-			if (v.find("water.vert") != std::string::npos || v.find("river.vert") != std::string::npos) continue;
-		}
 		glm::vec3 bmin, bmax;
 		obj->GetWorldBounds(bmin, bmax);
 		if (bmax.x < boxMin.x || bmax.y < boxMin.y || bmax.z < boxMin.z ||
@@ -642,27 +650,25 @@ void GlobalIllumination::Update(SceneManager& scene, const glm::vec3& cameraPos,
 
 	if (LightingChanged(sun, pointLights, pointLightCount, spotLights, spotLightCount, gs)) relightFrames = RELIGHT_FRAMES;
 
-	// The scene changed: every level shows an older state now
-	uint64_t signature = SceneSignature(scene);
-	if (signature != sceneSignature) {
-		sceneSignature = signature;
-		for (auto& l : levels) l.dirty = true;
-	}
+	uint64_t signatures[MAX_LEVELS];
+	LevelSignatures(scene, cameraPos, signatures);
 
 	// One level voxelized per frame: the finest one that has to follow the camera, else one
 	// that shows an older scene
 	int target = -1;
 	for (int l = 0; l < config.levels && target < 0; l++)
 		if (!levels[l].valid || DesiredLevelMin(l, cameraPos) != levels[l].min) target = l;
-	for (int k = 0; k < config.levels && target < 0; k++) {
+	// (while something keeps moving, every third frame: the light it bounces settles over many
+	// frames anyway, and a level is the whole scene around the camera drawn once more)
+	for (int k = 0; k < config.levels && target < 0 && frame - lastRefresh >= 3; k++) {
 		int l = (dirtyCursor + k) % config.levels;
-		if (levels[l].dirty) { target = l; dirtyCursor = l + 1; }
+		if (levels[l].signature != signatures[l]) { target = l; dirtyCursor = l + 1; lastRefresh = frame; }
 	}
 	if (target >= 0) {
 		levels[target].min = DesiredLevelMin(target, cameraPos);
 		Voxelize(target, scene, cameraPos, gs, cullShaderID);
 		levels[target].valid = true;
-		levels[target].dirty = false;
+		levels[target].signature = signatures[target];
 		Inject(target, true, cameraPos, view, sun, pointLights, pointLightCount, spotLights, spotLightCount, gs);
 	}
 	glQueryCounter(timestamps[ts][1], GL_TIMESTAMP);

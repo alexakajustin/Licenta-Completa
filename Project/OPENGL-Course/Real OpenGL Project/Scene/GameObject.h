@@ -357,6 +357,7 @@ public:
 	// Mesh Persistence
 	void SetCPUMeshData(const MeshData& data);
 	void SetCPUMeshData(std::shared_ptr<MeshData> data);
+	void SetCPUMeshData(std::shared_ptr<MeshData> data, const glm::vec3& boundsMin, const glm::vec3& boundsMax);
 	const MeshData& GetCPUMeshData() const;
 	bool HasCustomMesh() const { return hasCustomMesh; }
 	void ClearCustomMesh() { hasCustomMesh = false; cpuMeshData.reset(); }

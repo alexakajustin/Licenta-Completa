@@ -912,25 +912,10 @@ void AssetBrowser::Render(SceneManager& scene, EditorUI::WindowState& uiState)
 {
 	if (!uiState.isAssetBrowserOpen) return;
 
-	ImVec2 displaySize = ImGui::GetIO().DisplaySize;
-	float menuHeight = ImGui::GetFrameHeight();
-	ImVec2 pos(uiState.leftWidth, menuHeight + (displaySize.y - menuHeight) * uiState.midHeightRatio);
-	ImVec2 size(displaySize.x - uiState.leftWidth - uiState.rightWidth, (displaySize.y - menuHeight) * (1.0f - uiState.midHeightRatio));
-	if (uiState.maximizedWindowID == 3) {
-		pos = ImVec2(0, menuHeight);
-		size = ImVec2(displaySize.x, displaySize.y - menuHeight);
-	} else if (uiState.maximizedWindowID != -1) {
-		return;
-	}
-	ImGui::SetNextWindowPos(ImVec2(pos.x + ImGui::GetMainViewport()->Pos.x, pos.y + ImGui::GetMainViewport()->Pos.y), ImGuiCond_Always);
-	ImGui::SetNextWindowSize(size, ImGuiCond_Always);
-	ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
-		ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(6.0f, 6.0f));
+	const ImGuiWindowFlags windowFlags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 	bool open = ImGui::Begin("Project", &uiState.isAssetBrowserOpen, windowFlags);
-	ImGui::PopStyleVar();
+
 	if (open) {
-		uiState.CheckMaximize(3);
 		windowFocused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
 		double now = ImGui::GetTime();
 		renderedThisFrame = false;

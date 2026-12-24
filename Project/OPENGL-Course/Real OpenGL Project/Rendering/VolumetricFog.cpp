@@ -29,6 +29,14 @@ static float Halton2(unsigned int i)
 	return r;
 }
 
+// The same in any base
+static float Halton(unsigned int i, unsigned int base)
+{
+	float f = 1.0f, r = 0.0f;
+	for (; i > 0; i /= base) { f /= (float)base; r += f * (float)(i % base); }
+	return r;
+}
+
 static GLuint CreateVolume(const glm::ivec3& size)
 {
 	GLuint tex = 0;
@@ -177,6 +185,9 @@ void VolumetricFog::Render(const glm::mat4& projection, const glm::mat4& view, c
 	glUniform1f(U("fogRange"), range);
 	// Jitter only pays off when frames are accumulated; a lone frame samples the slice centres
 	glUniform1f(U("depthJitter"), historyValid ? Halton2((frameIndex % 16u) + 1u) : 0.5f);
+	// (and sideways: the shadows of leaves are finer than a froxel, one fixed point made specks of them)
+	if (historyValid) glUniform2f(U("sideJitter"), Halton((frameIndex % 225u) + 1u, 3u), Halton((frameIndex % 225u) + 1u, 5u));
+	else glUniform2f(U("sideJitter"), 0.5f, 0.5f);
 	glUniformMatrix4fv(U("invProjection"), 1, GL_FALSE, glm::value_ptr(invProjection));
 	glUniformMatrix4fv(U("invView"), 1, GL_FALSE, glm::value_ptr(invView));
 	glUniformMatrix4fv(U("prevViewProj"), 1, GL_FALSE, glm::value_ptr(prevViewProj));

@@ -125,6 +125,16 @@ void InstancedGroup::Setup(Mesh* mesh,
 	Material* mat, Texture* tex, Texture* norm,
 	const std::vector<TextureLayer>& layers)
 {
+	Prepare(mesh, instances, mat, tex, norm, layers);
+	Upload();
+}
+
+void InstancedGroup::Prepare(Mesh* mesh,
+	std::vector<PackedInstance> instances,
+	Material* mat, Texture* tex, Texture* norm,
+	const std::vector<TextureLayer>& layers)
+{
+	uploadPending = false;
 	if (mesh) mesh->AddRef(); // Retain the new mesh BEFORE releasing the old one to prevent use-after-free
 
 	Release(); // Clean up any previous buffers (on the main thread when called from a worker)
@@ -140,8 +150,8 @@ void InstancedGroup::Setup(Mesh* mesh,
 	texture = tex;
 	normalMap = norm;
 	textureLayers = layers;
-	cpuInstances = instances; // Store on CPU for Raycast/Extraction
 	totalCount = (uint32_t)instances.size();
+	cpuInstances = std::move(instances); // Store on CPU for Raycast/Extraction
 
 	if (totalCount == 0 || !sharedMesh) return;
 
@@ -164,18 +174,25 @@ void InstancedGroup::Setup(Mesh* mesh,
 	lodLevels[0].mesh = sharedMesh;
 	lodCount = 1;
 	for (int lod = 1; lod < MAX_LOD_LEVELS; lod++) if (lodLevels[lod].mesh) lodCount = lod + 1;
+	uploadPending = true;
+}
+
+void InstancedGroup::Upload()
+{
+	if (!uploadPending) return;
+	uploadPending = false;
 
 	// Decide whether to use chunking. The CPU side (binning) runs on the calling thread, the
 	// buffer uploads on the GL thread (a background world generation calls this from a worker).
 	const uint32_t CHUNK_THRESHOLD = 1000000; // 1M instances → enable chunking
 	useChunking = totalCount >= CHUNK_THRESHOLD;
 	std::vector<std::vector<PackedInstance>> bins;
-	if (useChunking) BinChunks(instances, bins);
+	if (useChunking) BinChunks(cpuInstances, bins);
 	std::vector<uint32_t> zeros(totalCount, 0);
 
 	GpuDispatch::Run([&] {
 		if (useChunking) UploadChunks(bins);
-		else SetupFlat(instances);
+		else SetupFlat(cpuInstances);
 
 		AllocateLODBuffers();
 
@@ -429,7 +446,7 @@ bool InstancedGroup::Cull(GLuint cullShaderID, const CullPass& pass)
 	auto rejected = [&](const glm::vec3& bmin, const glm::vec3& bmax) {
 		glm::vec3 center = (bmin + bmax) * 0.5f;
 		float radius = glm::length(bmax - bmin) * 0.5f;
-		if (pass.sphereCull) return glm::length(center - pass.lightPos) - radius > maxDist;
+		if (pass.sphereCull) return glm::length(center - pass.lightPos) - radius > maxDist || !frustum.IsBoxVisible(bmin, bmax);
 		return glm::length(center - pass.cameraPos) - radius > maxDist || !frustum.IsBoxVisible(bmin, bmax);
 	};
 	if (!useChunking && rejected(groupBoundsMin, groupBoundsMax)) return false;
@@ -650,6 +667,10 @@ void InstancedGroup::DrawLODs(Shader& renderShader, const glm::mat4& projection,
 	// to stop at 4 while telling the shader there were more), on the same conflict-free units
 	// as GameObject — the old 18+i displacement units collided with the shadow colour maps.
 	int layerCount = std::min((int)textureLayers.size(), MAX_TEXTURE_LAYERS);
+	int opaqueBits = 0;
+	for (int i = 0; i < (int)textureLayers.size() && i < MAX_TEXTURE_LAYERS; i++)
+		if (textureLayers[i].texture && !textureLayers[i].texture->HasCutoutAlpha()) opaqueBits |= 1 << i;
+	glUniform1i(glGetUniformLocation(shaderID, "layerOpaqueBits"), opaqueBits);
 	GLint layerMaskLoc = glGetUniformLocation(shaderID, "layerMaskBits");
 	if (layerMaskLoc != -1) glUniform1i(layerMaskLoc, 0);
 	GLint layerCountLoc = glGetUniformLocation(shaderID, "textureLayerCount");
@@ -878,11 +899,12 @@ void InstancedGroup::CullAndDrawShadow(GLuint cullShaderID, Shader& shadowShader
 // Uses sphere-based culling against light position and limited draw distance
 // =====================================================================
 void InstancedGroup::CullAndDrawShadowOmni(GLuint cullShaderID, Shader& shadowShader,
-	const glm::vec3& lightPos, float farPlane,
+	const glm::vec3& lightPos, float farPlane, const glm::mat4& faceViewProj,
 	const glm::vec3& cameraPos, const GraphicsSettings* gs, float time)
 {
 	CullPass pass;
 	pass.sphereCull = true;
+	pass.viewProj = faceViewProj;
 	pass.lightPos = lightPos;
 	pass.cameraPos = cameraPos;
 	pass.settings = gs;

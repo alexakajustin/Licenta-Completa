@@ -278,9 +278,9 @@ void Renderer::OmniShadowMapPass(PointLight* light, SceneManager& scene, const G
 		if (lightMatLoc != -1) {
 			glUniformMatrix4fv(lightMatLoc, 1, GL_FALSE, glm::value_ptr(lightMatrices[face]));
 		}
-		omniShadowShader.Validate();
-
-		scene.RenderAll(glm::mat4(1.0f), glm::mat4(1.0f), light->GetPosition(), nullptr, nullptr, 0, nullptr, 0, 0.0f, nullptr, &omniShadowShader, sw, sh, this, 0, 0, 0, glm::vec4(0.0f), lightMatrices[face], gs, light->GetFarPlane());
+		// Only what this face sees
+		const Frustum faceFrustum = Frustum::CreateFrustumFromMatrix(lightMatrices[face]);
+		scene.RenderAll(glm::mat4(1.0f), glm::mat4(1.0f), light->GetPosition(), nullptr, nullptr, 0, nullptr, 0, 0.0f, &faceFrustum, &omniShadowShader, sw, sh, this, 0, 0, 0, glm::vec4(0.0f), lightMatrices[face], gs, light->GetFarPlane());
 
 		// Render GPU-Driven Instanced Groups
 		auto& groups = scene.GetInstancedGroups();
@@ -298,6 +298,7 @@ void Renderer::OmniShadowMapPass(PointLight* light, SceneManager& scene, const G
 					instancedOmniShadowShader,
 					light->GetPosition(),
 					light->GetFarPlane(),
+					lightMatrices[face],
 					light->GetPosition(),
 					gs,
 					time
@@ -439,7 +440,7 @@ void Renderer::ReflectionPass(const glm::mat4& projection, const glm::mat4& view
 
 	// Under the water is clipped by the water's own surface (its height map), not the plane
 	scene.UpdateWaterClipMap();
-	scene.SetWaterClipActive(true);
+	scene.SetWaterClipActive(true, reflectedCamPos);
 	// (bound below, after the skybox)
 
 	// Flip face winding since reflection inverts the coordinate system
@@ -648,7 +649,7 @@ Shader* Renderer::GetInstancedShader(Shader* original)
 
 	printf("[Renderer] Created 'Instancified' hybrid: %s%s\n", cacheKey.c_str(), hasTess ? " (Tessellation)" : "");
 	
-	// DEBUG DUMP
+#ifdef _DEBUG	// To read what the patching made
 	std::ofstream dbg("debug_patched_shader.vert");
 	dbg << vSource;
 	dbg.close();
@@ -657,6 +658,7 @@ Shader* Renderer::GetInstancedShader(Shader* original)
 		dbgT << tesSource;
 		dbgT.close();
 	}
+#endif
 	
 	instancedShaderCache[cacheKey] = hybrid;
 	return hybrid;
@@ -891,6 +893,7 @@ void Renderer::UpdateCameraProbe(const glm::vec3& cameraPos, SceneManager& scene
 	PointLight* pointLights, unsigned int pointLightCount, SpotLight* spotLights, unsigned int spotLightCount,
 	const GraphicsSettings* gs)
 {
+	if (!scene.HasWater()) return;	// Nothing else reads it
 	CameraProbe& p = cameraProbe;
 	if (p.cubemap == 0) {
 		int levels = 1 + (int)std::floor(std::log2((float)PROBE_SIZE));

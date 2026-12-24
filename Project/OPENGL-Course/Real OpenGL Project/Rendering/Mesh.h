@@ -10,6 +10,8 @@ public:
 	Mesh();
 
 	void CreateMesh(GLfloat* vertices, unsigned int* indices, unsigned int numberOfVertices, unsigned int numberOfIndices);
+	// The same from data already in a GL buffer (StagingBuffer), at these byte offsets: the GPU copies it
+	void CreateMeshFromBuffer(GLuint source, size_t verticesOffset, size_t indicesOffset, unsigned int numberOfVertices, unsigned int numberOfIndices);
 	void CreateInstancedMesh(GLfloat* vertices, unsigned int* indices, unsigned int numberOfVertices, unsigned int numberOfIndices, unsigned int maxInstances);
 	void RenderMesh();
 	void RenderMeshTessellated(bool canTessellate = true);
@@ -34,6 +36,8 @@ public:
 	GLsizei GetIndexCount() const { return indexCount; }
 
 private:
+	void SetupVertexArray();	// The VAO of VBO and IBO
+
 	GLuint VAO, VBO, IBO, instanceVBO;
 	GLsizei indexCount;
 	int refCount;

@@ -131,6 +131,7 @@ uniform sampler2D normalMap; ///< Normal map texture sampler.
 uniform int useNormalMap; ///< Set to 1 if normal mapping is active.
 uniform sampler2DArray directionalShadowMap; ///< Array of cascaded directional shadow maps.
 uniform sampler2DArray directionalShadowColorMap; ///< Array of cascaded directional shadow color maps.
+#include "shadow_filter.glsl"
 uniform OmniShadowMap omniShadowMaps[MAX_POINT_LIGHTS + MAX_SPOT_LIGHTS]; ///< Array of omni shadow maps.
 
 uniform mat4 directionalLightTransform[4]; ///< Transformation matrices mapping cascaded shadow map layers.
@@ -159,6 +160,7 @@ uniform int instanceVariation; ///< 1 for instanced groups: every instance its o
 // resolution), 6 bits per layer. layerMaskBits: which layers have one
 layout(std430, binding = 11) readonly buffer LayerMasks { uint layerMaskData[]; };
 uniform int layerMaskBits;
+uniform int layerOpaqueBits;	// Which layers have a diffuse texture without holes
 uniform vec4 layerMaskInfo;
 
 float LayerMaskTexel(int layer, ivec2 c, int res)
@@ -401,23 +403,6 @@ vec3 sampleOffsetDirections[20] = vec3[]
    vec3( 0,  1,  1), vec3( 0, -1,  1), vec3( 0, -1, -1), vec3( 0,  1, -1)
 );
 
-vec2 poissonDisk[16] = vec2[](
-   vec2( -0.94201624, -0.39906216 ), vec2( 0.94558609, -0.76890725 ),
-   vec2( -0.094184101, -0.92938870 ), vec2( 0.34495938, 0.29387760 ),
-   vec2( -0.91588581, 0.45771432 ), vec2( -0.81544232, -0.87912464 ),
-   vec2( -0.38277543, 0.27676845 ), vec2( 0.97484398, 0.75648379 ),
-   vec2( 0.44323325, -0.97511554 ), vec2( 0.53742981, -0.47373420 ),
-   vec2( -0.65476012, -0.051443273 ), vec2( -0.43701662, -0.81599235 ),
-   vec2( 0.60288572, 0.44872051 ), vec2( -0.21151840, -0.36960612 ),
-   vec2( -0.54245971, 0.48821213 ), vec2( -0.34613928, -0.64444749 )
-);
-
-float random(vec3 seed, int i){
-	vec4 seed4 = vec4(seed,i);
-	float dot_product = dot(seed4, vec4(12.9898,78.233,45.164,94.673));
-	return fract(sin(dot_product) * 43758.5453);
-}
-
 float GetShadowFactorAtLayer(int layer, vec3 normal, vec3 lightDir)
 {
 	// World size of one shadow texel of this cascade
@@ -453,28 +438,7 @@ float GetShadowFactorAtLayer(int layer, vec3 normal, vec3 lightDir)
 	
 	float bias = biasWS / shadowCascadeDepthRange[layer];
 	
-	float shadow = 0.0;
-	vec2 texelSize = 1.0 / texSize;
-	
-	float angle = random(FragPos, 0) * 6.283185;
-	float s = sin(angle);
-	float c = cos(angle);
-	mat2 rot = mat2(c, s, -s, c);
-
-	for(int i = 0; i < 16; i++)
-	{
-		// Reduced kernel size (0.8) for sharper details while maintaining soft edges
-		vec2 offset = rot * poissonDisk[i] * texelSize * 0.8;
-		vec3 samplePos = vec3(projCoords.xy + offset, layer);
-		float pcfDepth = texture(directionalShadowMap, samplePos).r;
-		float occluderAlpha = texture(directionalShadowColorMap, samplePos).r;
-		
-		if (current - bias > pcfDepth) {
-			shadow += 1.0 * occluderAlpha;
-		}
-	}
-
-	shadow /= 16.0;
+	float shadow = SunShadowSoft(projCoords.xy, layer, current - bias, texSize);
 
 	// Edge fade for the last cascade only
 	if (layer == shadowCascadeCount - 1) {
@@ -639,14 +603,16 @@ vec3 CalcLightByDirection(Light light, vec3 direction, float shadowFactor, vec3 
 
 vec3 CalcDirectionalLight(vec3 baseColor) 
 {
-	float shadowFactor = CalcDirectionalShadowFactor(directionalLight);
+	// A surface turned away from the sun gets none of its light, shadowed or not (leaves let some through)
+	bool lit = isFoliage == 1 || dot(GetEffectiveNormal(), -directionalLight.direction) > 0.0;
+	float shadowFactor = lit ? CalcDirectionalShadowFactor(directionalLight) : 1.0;
 	// A cloud between the point and the sun takes its share of the direct light too
 	shadowFactor = 1.0 - (1.0 - shadowFactor) * CloudShadow(FragPos);
 
 	gSkyLightCall = true; // Its ambient term is the GI probes' light
-	vec3 lit = CalcLightByDirection(directionalLight.base, directionalLight.direction, shadowFactor, baseColor);
+	vec3 colour = CalcLightByDirection(directionalLight.base, directionalLight.direction, shadowFactor, baseColor);
 	gSkyLightCall = false;
-	return lit;
+	return colour;
 }
 
 vec3 CalcPointLight(PointLight pLight, int shadowIndex, vec3 baseColor) 
@@ -830,7 +796,7 @@ void CalcLayeredSurface(out vec3 outColor)
 	float blendedHeight = 0.5; // Height of the surface built so far, for height-based blending
 
 	// Weights first: what does not show costs nothing, neither the layers without weight here nor
-	// the ones a full layer above covers (mesh-UV layers may still cut holes: they stay)
+	// the ones a full layer above covers (mesh-UV layers with holes in their texture stay)
 	int layerCount = min(textureLayerCount, MAX_TEXTURE_LAYERS);
 	float weights[MAX_TEXTURE_LAYERS];
 	int covered = 0;
@@ -846,7 +812,7 @@ void CalcLayeredSurface(out vec3 outColor)
 	for (int i = 0; i < layerCount; i++)
 	{
 		float weight = weights[i];
-		if (weight <= 0.0 || (i < covered && layerData[i].blendMode != 0)) continue;
+		if (weight <= 0.0 || (i < covered && (layerData[i].blendMode != 0 || (layerOpaqueBits & (1 << i)) != 0))) continue;
 		vec4 layerSample;
         vec3 layerWorldNorm = geometryNormal;
         float layerHeight = 0.5;

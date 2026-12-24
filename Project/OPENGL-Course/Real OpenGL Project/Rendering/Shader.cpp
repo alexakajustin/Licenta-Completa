@@ -4,6 +4,9 @@
 #include "Rendering/TemporalAA.h"
 #include "Rendering/GlobalIllumination.h"
 #include <algorithm>
+#include <array>
+#include <functional>
+#include <mutex>
 #include <fstream>
 #include <unordered_map>
 #include <string>
@@ -88,6 +91,64 @@ void Shader::CreateFromString(const char* vertexCode, const char* tcsCode, const
 {
 	hasTessellation = true;
 	CompileShader(vertexCode, tcsCode, tesCode, fragmentCode);
+}
+
+namespace
+{
+	struct SharedProgram
+	{
+		Shader* shader = nullptr;
+		size_t sources = 0;		// Hash of the source files, includes and all
+		bool checked = false;	// Compared with the files since the last CheckSharedSources
+	};
+	std::mutex g_SharedMutex;
+	std::map<std::array<std::string, 4>, SharedProgram> g_Shared;
+}
+
+void Shader::CheckSharedSources()
+{
+	std::lock_guard<std::mutex> lock(g_SharedMutex);
+	for (auto& [files, program] : g_Shared) program.checked = false;
+}
+
+Shader* Shader::GetShared(const std::string& vertexLocation, const std::string& fragmentLocation,
+	const std::string& tcsLocation, const std::string& tesLocation)
+{
+	const std::array<std::string, 4> files{ vertexLocation, fragmentLocation, tcsLocation, tesLocation };
+	SharedProgram known;
+	{
+		std::lock_guard<std::mutex> lock(g_SharedMutex);
+		auto it = g_Shared.find(files);
+		if (it != g_Shared.end()) known = it->second;
+	}
+	const bool usable = known.shader && known.shader->GetShaderID() != 0;
+	if (known.shader && known.checked) return known.shader;	// (also one that does not compile: said once)
+
+	size_t sources = 0;
+	auto addSource = [&](const std::string& file) {
+		if (!file.empty()) sources = sources * 1000003u ^ std::hash<std::string>()(ReadFile(file.c_str()));
+	};
+	for (const std::string& file : files) addSource(file);
+	// CreateFromFiles adds the tessellation stages of water and rivers itself
+	if (tcsLocation.empty() && vertexLocation.size() > 5) {
+		const std::string stem = vertexLocation.substr(0, vertexLocation.size() - 5);
+		for (const char* stage : { ".tcs", ".tes" })
+			if (std::ifstream(stem + stage).good()) addSource(stem + stage);
+	}
+
+	// Not locked while compiling: a worker's compile waits for the main thread
+	if (!usable || known.sources != sources) {
+		Shader* shader = new Shader();
+		if (tcsLocation.empty() || tesLocation.empty()) shader->CreateFromFiles(vertexLocation.c_str(), fragmentLocation.c_str());
+		else shader->CreateFromFiles(vertexLocation.c_str(), tcsLocation.c_str(), tesLocation.c_str(), fragmentLocation.c_str());
+		// Older materials keep the program they have
+		known.shader = shader;
+		known.sources = sources;
+	}
+	known.checked = true;
+	std::lock_guard<std::mutex> lock(g_SharedMutex);
+	g_Shared[files] = known;
+	return known.shader;
 }
 
 void Shader::CreateFromFiles(const char* vertexLocation, const char* fragmentLocation)
@@ -508,7 +569,9 @@ bool Shader::IsEngineManagedUniform(const std::string& n)
 		n_lower.find("waterfoam") != std::string::npos || // Per-frame foam map (WaterFoamMap)
 		n_lower == "watercaustics" ||
 		n_lower.find("waterdetail") != std::string::npos || // Graphics Settings > Water
-		n_lower.find("waterreflection") != std::string::npos || // Planar reflection height (SceneManager)
+		n_lower.find("waterreflection") != std::string::npos || // Its clip map (SceneManager)
+		n_lower.find("watermirror") != std::string::npos || // The planar mirrors (SceneManager)
+		n_lower == "watervoting" ||
 		n_lower.find("wind") != std::string::npos ||      // The scene's wind (WindBlock) and plant wind, set per draw
 		n_lower.find("foliage") != std::string::npos ||   // Set per draw (isFoliage, foliageRadius)
 		n_lower.find("lod") != std::string::npos ||       // LOD debug colouring, set per draw
@@ -520,7 +583,7 @@ bool Shader::IsEngineManagedUniform(const std::string& n)
 		n == "useDiffuseTexture" || n == "useInstancing" || n == "useNormalMap" ||
 		n == "textureLayerCount" ||
 		n == "clipPlane" || n == "screenSize" || n == "selectionTint" ||
-		n == "refractionMap" || n == "reflectionMap" || n == "sceneDepthMap" ||
+		n == "refractionMap" || n == "reflectionMap" || n == "reflectionMapBefore" || n == "sceneDepthMap" ||
 		n == "viewMatrix" || n == "materialAlpha";
 }
 
@@ -560,6 +623,9 @@ void Shader::DiscoverUniforms()
 
 		if (prop.type == UniformType::Unknown || prop.type == UniformType::Mat4 || prop.type == UniformType::Sampler2D) 
 			continue;
+
+		if (prop.type == UniformType::Int) glGetUniformiv(shaderID, prop.location, &prop.initialInt);
+		else glGetUniformfv(shaderID, prop.location, prop.initial);
 
 		uniformProperties[prop.name] = prop;
 	}

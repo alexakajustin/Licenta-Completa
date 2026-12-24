@@ -17,6 +17,7 @@
 #include "Scene/AudioSource.h"
 #include "Scene/LuaScriptComponent.h"
 #include "Scene/SceneManager.h"
+#include <functional>
 #include "Simulation/PhysicsSystem.h"
 #include "Core/AudioSystem.h"
 #include "Core/Transform.h"
@@ -941,8 +942,24 @@ void ScriptEngine::FlushDeferred(SceneManager& scene)
         if (pending != m_PendingSpawns.end()) { m_PendingSpawns.erase(pending); delete obj; continue; }
         auto& objects = scene.GetObjects();
         if (std::find(objects.begin(), objects.end(), obj) == objects.end()) continue; // already gone
-        m_PlaySpawned.erase(std::remove(m_PlaySpawned.begin(), m_PlaySpawned.end(), obj), m_PlaySpawned.end());
-        scene.RemoveObject(obj->GetName());
+        auto spawned = std::find(m_PlaySpawned.begin(), m_PlaySpawned.end(), obj);
+        if (spawned != m_PlaySpawned.end() || scene.IsBorrowed(obj)) {
+            if (spawned != m_PlaySpawned.end()) m_PlaySpawned.erase(spawned);
+            if (scene.IsBorrowed(obj)) scene.ReleaseBorrowed(obj);
+            else scene.DeleteGameObject(obj);
+            continue;
+        }
+        // One of the scene's own objects: out of the game, back in the scene when Play stops
+        std::function<void(GameObject*)> take = [&](GameObject* o) {
+            auto it = std::find(objects.begin(), objects.end(), o);
+            if (it == objects.end()) return;
+            const int index = (int)(it - objects.begin());
+            if (auto* body = o->GetComponent<RigidBody>()) body->SetBodyEnabled(false);
+            m_PlayRemoved.push_back({ o, index });
+            scene.RemoveObjectRaw(index);
+            for (GameObject* child : o->GetChildren()) take(child);
+        };
+        take(obj);
     }
     for (GameObject* obj : m_PendingSpawns)
     {
@@ -957,6 +974,11 @@ void ScriptEngine::FlushDeferred(SceneManager& scene)
 
 void ScriptEngine::CleanupPlaySpawns(SceneManager& scene)
 {
+    for (auto it = m_PlayRemoved.rbegin(); it != m_PlayRemoved.rend(); ++it) {
+        scene.InsertObjectAt(it->first, it->second);
+        if (auto* body = it->first->GetComponent<RigidBody>()) body->RecreateBody();
+    }
+    m_PlayRemoved.clear();
     for (GameObject* obj : m_PendingSpawns) delete obj;
     m_PendingSpawns.clear();
     m_PendingDestroys.clear();

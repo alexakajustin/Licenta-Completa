@@ -1,5 +1,6 @@
 #include <functional>
 #include "Scene/SceneManager.h"
+#include "Scene/GameObjectRegistry.h"
 #include "CommonValues.h"
 #include "Scene/GameObject.h"
 #include "Rendering/Material.h"
@@ -66,6 +67,7 @@ SceneManager::~SceneManager()
 		if (slot.buffer) glDeleteBuffers(1, &slot.buffer);
 	}
 	if (waterQueries[0]) glDeleteQueries(4, waterQueries);
+	waterVotes.Shutdown();
 	if (waterClipMap) glDeleteTextures(1, &waterClipMap);
 	if (objectCullShader) { delete objectCullShader; objectCullShader = nullptr; }
 }
@@ -354,6 +356,11 @@ bool SceneManager::IsWaterObject(const GameObject* obj)
 	return vPath.find("water.vert") != std::string::npos || vPath.find("river.vert") != std::string::npos;
 }
 
+bool SceneManager::HasWater() const
+{
+	return std::any_of(objects.begin(), objects.end(), [](const GameObject* obj) { return obj && obj->GetVisible() && IsWaterObject(obj); });
+}
+
 void SceneManager::RefreshWaterSurfaces()
 {
 	auto Mix = [](size_t& sig, size_t v) { sig = (sig ^ v) * 1099511628211ull; };
@@ -430,18 +437,10 @@ bool SceneManager::IsWaterInFrustum(const Frustum& frustum)
 	return false;
 }
 
-bool SceneManager::FindReflectionWaterSurface(const glm::vec3& position, float& height, glm::vec2& slope)
+bool SceneManager::FindNearestWater(const glm::vec3& position, float& height)
 {
-	// The water nearest the camera; a river's surface then is fitted
-	// with a plane around the camera: it runs downhill, and a level mirror at the camera's height
-	// lies under the water upstream (its bed, above the mirror, got mirrored over the banks: the
-	// reflection went dark facing upstream only) and above it downstream
-	slope = glm::vec2(0.0f);
-	// Every water surface is a candidate: a river runs at its own heights, far from the lake's, and
-	// without a mirror at its height it only had screen-space reflections
 	RefreshWaterSurfaces();
 	float bestDistSq = 1e30f;
-	const WaterSurface* best = nullptr;
 	bool found = false;
 	auto RectDistSq = [&](const glm::vec2& lo, const glm::vec2& hi) {
 		const float dx = std::max({ lo.x - position.x, 0.0f, position.x - hi.x });
@@ -456,7 +455,7 @@ bool SceneManager::FindReflectionWaterSurface(const glm::vec3& position, float& 
 			if (surface.boxes.empty()) continue;
 			const auto& b = surface.boxes[0];
 			const float d2 = RectDistSq(glm::vec2(b.first.x, b.first.z), glm::vec2(b.second.x, b.second.z));
-			if (d2 < bestDistSq) { bestDistSq = d2; height = surface.flatHeight; best = nullptr; found = true; }
+			if (d2 < bestDistSq) { bestDistSq = d2; height = surface.flatHeight; found = true; }
 			continue;
 		}
 		// The vertex horizontally nearest (a river's surface follows its bed downhill)
@@ -464,41 +463,11 @@ bool SceneManager::FindReflectionWaterSurface(const glm::vec3& position, float& 
 			if (RectDistSq(cell.lo, cell.hi) >= bestDistSq) continue;
 			for (const glm::vec3& p : cell.points) {
 				const float dx = p.x - position.x, dz = p.z - position.z, d2 = dx * dx + dz * dz;
-				if (d2 < bestDistSq) { bestDistSq = d2; height = p.y; best = &surface; found = true; }
+				if (d2 < bestDistSq) { bestDistSq = d2; height = p.y; found = true; }
 			}
 		}
 	}
-	if (!found || !best) return found;
-
-	// Weighted least squares y = h + sx*dx + sz*dz over its surface within R of the camera
-	// (nearer counts more). Level water (a lake) fits flat.
-	const float R = 80.0f;
-	double S = 0, Sx = 0, Sz = 0, Sy = 0, Sxx = 0, Sxz = 0, Szz = 0, Sxy = 0, Szy = 0;
-	int n = 0;
-	for (const auto& cell : best->cells) {
-		if (RectDistSq(cell.lo, cell.hi) > R * R) continue;
-		for (const glm::vec3& p : cell.points) {
-			double dx = p.x - position.x, dz = p.z - position.z, dy = p.y - height;
-			double r = std::sqrt(dx * dx + dz * dz);
-			if (r > R) continue;
-			double w = 1.0 - r / R;
-			S += w; Sx += w * dx; Sz += w * dz; Sy += w * dy;
-			Sxx += w * dx * dx; Sxz += w * dx * dz; Szz += w * dz * dz; Sxy += w * dx * dy; Szy += w * dz * dy;
-			n++;
-		}
-	}
-	if (n < 16) return true;
-	// Normal equations for [c, sx, sz]
-	glm::dmat3 A(S, Sx, Sz, Sx, Sxx, Sxz, Sz, Sxz, Szz);
-	if (std::abs(glm::determinant(A)) < 1e-9) return true;
-	glm::dvec3 sol = glm::inverse(A) * glm::dvec3(Sy, Sxy, Szy);
-	glm::vec2 s((float)sol.y, (float)sol.z);
-	if (!std::isfinite(s.x) || !std::isfinite(s.y) || !std::isfinite((float)sol.x)) return true;
-	float len = glm::length(s);
-	if (len > 0.2f) s *= 0.2f / len;	// No steeper than a rapid
-	height += (float)sol.x;
-	slope = s;
-	return true;
+	return found;
 }
 
 void SceneManager::UpdateWaterClipMap()
@@ -618,6 +587,7 @@ void SceneManager::SetWaterClipUniforms(GLuint program, bool reflectionPass) con
 	if (!on) return;
 	glUniform1i(glGetUniformLocation(program, "waterReflectionClipMap"), WATER_CLIP_UNIT);
 	glUniform4fv(glGetUniformLocation(program, "waterReflectionClipBounds"), 1, glm::value_ptr(waterClipBounds));
+	glUniform3fv(glGetUniformLocation(program, "waterReflectionEye"), 1, glm::value_ptr(waterClipEye));
 }
 
 void SceneManager::GetAllObjects(std::vector<GameObject*>& outList)
@@ -770,21 +740,20 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 			if (waterDetailLoc != -1) glUniform1f(waterDetailLoc, fogSettings ? fogSettings->waterDetail : 1.0f);
 			GLint waterCausticsLoc = glGetUniformLocation(s->GetShaderID(), "waterCaustics");
 			if (waterCausticsLoc != -1) glUniform1f(waterCausticsLoc, fogSettings ? fogSettings->waterCaustics : 0.0f);
-			GLint reflHeightLoc = glGetUniformLocation(s->GetShaderID(), "waterReflectionPlane");
-			if (reflHeightLoc != -1) {
-				glUniform4fv(reflHeightLoc, 1, glm::value_ptr(reflectionPlane));
-				glUniformMatrix4fv(glGetUniformLocation(s->GetShaderID(), "waterReflectionViewProj"), 1, GL_FALSE, glm::value_ptr(reflectionViewProj));
-				glUniformMatrix4fv(glGetUniformLocation(s->GetShaderID(), "viewProjection"), 1, GL_FALSE, glm::value_ptr(projection * view));
-				glUniform1i(glGetUniformLocation(s->GetShaderID(), "waterReflectionValid"),
-					(reflectionTexture != 0 && reflectionDepthTexture != 0) ? 1 : 0);
-			}
-			GLint reflDepthLoc = glGetUniformLocation(s->GetShaderID(), "fogReflectionDepth");
-			if (reflDepthLoc != -1) {
+			GLint mirrorLoc = glGetUniformLocation(s->GetShaderID(), "waterMirrorPlane");
+			if (mirrorLoc != -1) {
+				const GLuint id = s->GetShaderID();
+				const bool on = reflectionTexture != 0 && planarMirrors[0].colour != 0;
+				const glm::vec4 planes[2] = { planarMirrors[0].plane, planarMirrors[1].plane };
+				const glm::mat4 cameras[2] = { planarMirrors[0].viewProj, planarMirrors[1].viewProj };
+				glUniform4fv(mirrorLoc, 2, glm::value_ptr(planes[0]));
+				glUniformMatrix4fv(glGetUniformLocation(id, "waterMirrorViewProj"), 2, GL_FALSE, glm::value_ptr(cameras[0]));
+				glUniform2f(glGetUniformLocation(id, "waterMirrorShare"), on ? planarPresence * planarBlend : 0.0f, on ? planarPresence * (1.0f - planarBlend) : 0.0f);
+				glUniformMatrix4fv(glGetUniformLocation(id, "viewProjection"), 1, GL_FALSE, glm::value_ptr(projection * view));
+				glUniform1i(glGetUniformLocation(id, "waterVoting"), waterVoting ? 1 : 0);
 				glActiveTexture(GL_TEXTURE21);
-				glBindTexture(GL_TEXTURE_2D, reflectionDepthTexture);
-				glUniform1i(reflDepthLoc, 21);
-				GLint validLoc = glGetUniformLocation(s->GetShaderID(), "fogReflectionDepthValid");
-				if (validLoc != -1) glUniform1i(validLoc, (reflectionDepthTexture != 0 && sceneDepthTexture != 0) ? 1 : 0);
+				glBindTexture(GL_TEXTURE_2D, on ? planarMirrors[1].colour : 0);
+				glUniform1i(glGetUniformLocation(id, "reflectionMapBefore"), 21);
 			}
 
 			if (dLight) s->SetDirectionalLight(dLight);
@@ -1087,6 +1056,7 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 						}
 						if (cachedRenderLocs.reflectionDeferred != -1) glUniform1i(cachedRenderLocs.reflectionDeferred, deferReflection ? 1 : 0);
 						if (deferReflection) {
+							Reflections::Use();
 							static const GLenum buffers[5] = { GL_COLOR_ATTACHMENT0, GL_NONE, GL_COLOR_ATTACHMENT2, GL_COLOR_ATTACHMENT3, GL_COLOR_ATTACHMENT4 };
 							glDrawBuffers(5, buffers);
 							// The data targets are written as is: the transparency blending of the
@@ -1448,7 +1418,8 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 	lastShaderID = 0; // The instanced pass bound its own programs
 
 	// 1.5 Capture Refraction Texture (Copy opaque results to refraction texture)
-	if (refractionTexture > 0 && !overrideShader) {
+	// for the water, the only one to read it
+	if (refractionTexture > 0 && !overrideShader && std::any_of(transparentObjects.begin(), transparentObjects.end(), IsWaterObject)) {
 		glBindTexture(GL_TEXTURE_2D, refractionTexture);
 		if (profiler) profiler->BeginObject("[Refraction copy]", 0);
 		glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, (GLsizei)screenWidth, (GLsizei)screenHeight);
@@ -1542,7 +1513,10 @@ void SceneManager::RenderAll(const glm::mat4& projection, const glm::mat4& view,
 			}
 			const bool queryThis = query && !waterQueryPending[waterQueryNext];
 			if (queryThis) glBeginQuery(GL_ANY_SAMPLES_PASSED, waterQueries[waterQueryNext]);
+			waterVoting = query && waterVotes.Begin();
 			RenderQueue(waterObjects);
+			if (waterVoting) waterVotes.End();
+			waterVoting = false;
 			if (queryThis) {
 				glEndQuery(GL_ANY_SAMPLES_PASSED);
 				waterQueryPending[waterQueryNext] = true;
@@ -2087,7 +2061,7 @@ bool SceneManager::IsLightSelected(int index) const
 	return std::find(selectedLightIndices.begin(), selectedLightIndices.end(), index) != selectedLightIndices.end();
 }
 
-void SceneManager::BoxSelect(glm::vec2 rectMin, glm::vec2 rectMax, const glm::mat4& projection, const glm::mat4& view, float viewportWidth, float viewportHeight, bool additive, GLuint depthFBO)
+void SceneManager::BoxSelect(glm::vec2 rectMin, glm::vec2 rectMax, const glm::mat4& projection, const glm::mat4& view, float viewportWidth, float viewportHeight, bool additive, GLuint depthFBO, glm::ivec2 depthSize)
 {
 	if (!additive) {
 		selectedObjectIndices.clear();
@@ -2113,17 +2087,20 @@ void SceneManager::BoxSelect(glm::vec2 rectMin, glm::vec2 rectMax, const glm::ma
 
 	// Optional: Read depth buffer for occlusion culling
 	std::vector<float> depthBuffer;
-	int rX = (int)rectMin.x;
-	int rY = (int)(viewportHeight - rectMax.y); // OpenGL Y starts at bottom
-	int rW = (int)(rectMax.x - rectMin.x);
-	int rH = (int)(rectMax.y - rectMin.y);
+	// The scene may be drawn smaller than it is shown (render scale)
+	if (depthSize.x <= 0 || depthSize.y <= 0) depthSize = glm::ivec2((int)viewportWidth, (int)viewportHeight);
+	const glm::vec2 toDepth = glm::vec2(depthSize) / glm::max(glm::vec2(viewportWidth, viewportHeight), glm::vec2(1.0f));
+	int rX = (int)(rectMin.x * toDepth.x);
+	int rY = (int)((viewportHeight - rectMax.y) * toDepth.y); // OpenGL Y starts at bottom
+	int rW = (int)((rectMax.x - rectMin.x) * toDepth.x);
+	int rH = (int)((rectMax.y - rectMin.y) * toDepth.y);
 
 	if (depthFBO != 0) {
 		// Clamp to viewport bounds
 		if (rX < 0) { rW += rX; rX = 0; }
 		if (rY < 0) { rH += rY; rY = 0; }
-		if (rX + rW > (int)viewportWidth) rW = (int)viewportWidth - rX;
-		if (rY + rH > (int)viewportHeight) rH = (int)viewportHeight - rY;
+		if (rX + rW > depthSize.x) rW = depthSize.x - rX;
+		if (rY + rH > depthSize.y) rH = depthSize.y - rY;
 
 		if (rW > 0 && rH > 0) {
 			depthBuffer.resize(rW * rH);
@@ -2146,8 +2123,8 @@ void SceneManager::BoxSelect(glm::vec2 rectMin, glm::vec2 rectMax, const glm::ma
 	auto IsVisible = [&](glm::vec2 screenPos, float depth) -> bool {
 		if (depthBuffer.empty()) return true;
 
-		int lx = (int)screenPos.x - rX;
-		int ly = (int)(viewportHeight - screenPos.y) - rY;
+		int lx = glm::min((int)(screenPos.x * toDepth.x) - rX, rW - 1);
+		int ly = (int)((viewportHeight - screenPos.y) * toDepth.y) - rY;
 		if (ly < 0) ly = 0;
 		if (ly >= rH) ly = rH - 1;
 
@@ -2266,7 +2243,7 @@ void SceneManager::BoxSelect(glm::vec2 rectMin, glm::vec2 rectMax, const glm::ma
 void SceneManager::CreateGameObject(const std::string& type, glm::vec3 spawnPos)
 {
 	GameObject* obj = nullptr;
-	std::string name = type + " " + std::to_string(objects.size());
+	std::string name = UniqueName(type);
 
 	if (type == "Plane") {
 		obj = new GameObject(name);
@@ -2300,6 +2277,8 @@ void SceneManager::CreateGameObject(const std::string& type, glm::vec3 spawnPos)
 }
 
 #include "Core/AssetManager.h"
+#include "Core/ParallelLoad.h"
+#include "Rendering/MeshUpload.h"
 #include "Core/ServiceLocator.h"
 #include "Rendering/MeshSimplifier.h"
 
@@ -2308,7 +2287,7 @@ void SceneManager::CreateGameObject(const std::string& type, glm::vec3 spawnPos)
 // instead of blocking for minutes during model instantiation
 // =========================================================
 struct PendingLODWork {
-	GameObject* obj;
+	uint64_t object;	// By id: it may be deleted before its turn comes
 	MeshData meshData;
 };
 static std::vector<PendingLODWork> s_lodQueue;
@@ -2323,7 +2302,7 @@ void SceneManager_ProcessDeferredLODs()
 	while (!s_lodQueue.empty() && processed < 3)
 	{
 		auto& work = s_lodQueue.back();
-		GameObject* obj = work.obj;
+		GameObject* obj = GameObjectRegistry::FindByID(work.object);
 		
 		if (obj && obj->GetMesh())
 		{
@@ -2366,7 +2345,7 @@ void SceneManager_ProcessDeferredLODs()
 static void QueueLODGeneration(GameObject* obj, const MeshData& meshData)
 {
 	if (meshData.GetTriangleCount() < 500) return;
-	s_lodQueue.push_back({ obj, meshData });
+	s_lodQueue.push_back({ obj->GetID(), meshData });
 }
 
 void SceneManager::InstantiateModel(const std::filesystem::path& path, glm::vec3 spawnPos)
@@ -2378,7 +2357,7 @@ void SceneManager::InstantiateModel(const std::filesystem::path& path, glm::vec3
 	// Responsive Wait: Ensure model is ready before modular detection
 	while (ServiceLocator::GetAssetManager()->GetActiveTasksCount() > 0) {
 		ServiceLocator::GetAssetManager()->Update();
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		AssetManager::WaitForLoaders();
 	}
 
 	// If the model has multiple meshes, explode it into a modular hierarchy
@@ -2399,14 +2378,15 @@ void SceneManager::InstantiateModel(const std::filesystem::path& path, glm::vec3
 		// This is THE fix for CPU-bound scenes with many small meshes.
 		// ================================================================
 		struct BatchGroup {
-			unsigned int matIdx;
-			Material* material;
-			Texture* diffuse;
-			Texture* normal;
-			std::vector<GLfloat> mergedVerts;
-			std::vector<unsigned int> mergedIndices;
-			unsigned int vertexOffset = 0; // Running vertex count for index offsetting
-			std::vector<std::string> sourceNames;
+			unsigned int matIdx = 0;
+			Material* material = nullptr;
+			Texture* diffuse = nullptr;
+			Texture* normal = nullptr;
+			std::vector<size_t> meshes; // Of the model
+			std::shared_ptr<MeshData> merged;
+			glm::vec3 boundsMin, boundsMax;
+			MeshUpload upload;
+			Mesh* mesh = nullptr;
 		};
 
 		// Group meshes by material index
@@ -2419,7 +2399,7 @@ void SceneManager::InstantiateModel(const std::filesystem::path& path, glm::vec3
 			unsigned int matIdx = model->GetMaterialIndex((unsigned int)i);
 			auto& group = batchGroups[matIdx];
 			
-			if (group.sourceNames.empty()) {
+			if (!group.material) {
 				// First mesh in this group — initialize
 				group.matIdx = matIdx;
 				group.material = model->GetMaterialInstance(matIdx);
@@ -2430,47 +2410,50 @@ void SceneManager::InstantiateModel(const std::filesystem::path& path, glm::vec3
 			const MeshData& md = meshDataList[i];
 			if (md.vertices.empty() || md.indices.empty()) continue;
 
-			// Append vertices directly (no transform needed — children are at root origin)
-			group.mergedVerts.insert(group.mergedVerts.end(), md.vertices.begin(), md.vertices.end());
-
-			// Append indices with vertex offset
-			for (unsigned int idx : md.indices) {
-				group.mergedIndices.push_back(idx + group.vertexOffset);
-			}
-			group.vertexOffset += (unsigned int)(md.vertices.size() / 14); // 14 floats per vertex
-
-			std::string mName = (i < meshNames.size()) ? meshNames[i] : "";
-			if (mName.empty() || mName == "default") mName = "Mesh_" + std::to_string(i);
-			group.sourceNames.push_back(mName);
+			group.meshes.push_back(i);
 		}
+
+		// Merge the groups, on all cores
+		std::vector<BatchGroup*> groups;
+		for (auto& [matIdx, group] : batchGroups) if (!group.meshes.empty()) groups.push_back(&group);
+		const std::shared_ptr<StagingBuffer> staging = StagingBuffer::Acquire();
+		ParallelLoad::Work work;
+		work.load = [&](size_t g) -> size_t {
+			BatchGroup& group = *groups[g];
+			auto merged = std::make_shared<MeshData>();
+			size_t vertexFloats = 0, indexCount = 0;
+			for (size_t m : group.meshes) { vertexFloats += meshDataList[m].vertices.size(); indexCount += meshDataList[m].indices.size(); }
+			merged->vertices.reserve(vertexFloats);
+			merged->indices.reserve(indexCount);
+			for (size_t m : group.meshes) {
+				// Vertices as they are (no transform needed: children are at root origin), indices
+				// behind those of the meshes before
+				const MeshData& md = meshDataList[m];
+				const unsigned int vertexOffset = (unsigned int)(merged->vertices.size() / 14); // 14 floats per vertex
+				merged->vertices.insert(merged->vertices.end(), md.vertices.begin(), md.vertices.end());
+				for (unsigned int idx : md.indices) merged->indices.push_back(idx + vertexOffset);
+			}
+			merged->GetBounds(group.boundsMin, group.boundsMax);
+			group.merged = merged;
+			return group.upload.Stage(*merged, *staging);
+		};
+		work.finish = [&](size_t g) {
+			BatchGroup& group = *groups[g];
+			if (group.merged) group.mesh = group.upload.Finish(*group.merged, group.boundsMin, group.boundsMax);
+		};
+		work.meanwhile = [&](size_t) { staging->Recycle(); };
+		ParallelLoad::Run(groups.size(), work);
 
 		// Create one merged GameObject per batch group
 		int batchIdx = 0;
 		for (auto& [matIdx, group] : batchGroups) 
 		{
-			if (group.mergedVerts.empty() || group.mergedIndices.empty()) continue;
-
-			// Build merged GPU mesh
-			Mesh* mergedMesh = new Mesh();
-			mergedMesh->CreateMesh(
-				group.mergedVerts.data(),
-				group.mergedIndices.data(),
-				(unsigned int)group.mergedVerts.size(),
-				(unsigned int)group.mergedIndices.size()
-			);
-
-			// Calculate bounds
-			glm::vec3 bmin(1e10f), bmax(-1e10f);
-			for (size_t v = 0; v < group.mergedVerts.size() / 14; v++) {
-				glm::vec3 p(group.mergedVerts[v * 14], group.mergedVerts[v * 14 + 1], group.mergedVerts[v * 14 + 2]);
-				bmin = glm::min(bmin, p);
-				bmax = glm::max(bmax, p);
-			}
-			mergedMesh->SetBounds(bmin, bmax);
+			Mesh* mergedMesh = group.mesh;
+			if (!mergedMesh) continue;
 			mergedMesh->AddRef();
 
 			// Create a single GameObject for this batch
-			std::string batchName = baseName + "_Batch_" + std::to_string(batchIdx) + " (" + std::to_string(group.sourceNames.size()) + " meshes)";
+			std::string batchName = baseName + "_Batch_" + std::to_string(batchIdx) + " (" + std::to_string(group.meshes.size()) + " meshes)";
 			GameObject* batchObj = new GameObject(batchName);
 			batchObj->SetMesh(mergedMesh);
 
@@ -2494,10 +2477,7 @@ void SceneManager::InstantiateModel(const std::filesystem::path& path, glm::vec3
 			batchIdx++;
 
 			// Save merged data as custom mesh so it gets properly serialized and reloaded
-			MeshData cpuData;
-			cpuData.vertices = std::move(group.mergedVerts);
-			cpuData.indices = std::move(group.mergedIndices);
-			batchObj->SetCPUMeshData(cpuData);
+			batchObj->SetCPUMeshData(group.merged, group.boundsMin, group.boundsMax);
 		}
 
 		printf("[SceneManager] STATIC BATCHED '%s': %d meshes -> %d batched objects\n", baseName.c_str(), (int)model->GetMeshCount(), batchIdx);
@@ -2642,18 +2622,87 @@ void SceneManager::DeleteLight(int index)
 	selectedLightIndices.clear();
 }
 
+std::string SceneManager::UniqueName(const std::string& wanted) const
+{
+	std::unordered_set<std::string> taken;
+	for (const GameObject* obj : objects) taken.insert(obj->GetName());
+	if (!taken.count(wanted)) return wanted;
+	// "Cube (2)" counts on from "Cube"
+	std::string base = wanted;
+	const size_t open = base.rfind(" (");
+	if (open != std::string::npos && open > 0 && base.back() == ')' && base.size() > open + 3
+		&& std::all_of(base.begin() + open + 2, base.end() - 1, [](unsigned char ch) { return std::isdigit(ch); }))
+		base.resize(open);
+	for (int n = 1;; n++) {
+		const std::string name = base + " (" + std::to_string(n) + ")";
+		if (!taken.count(name)) return name;
+	}
+}
+
+std::vector<GameObject*> SceneManager::SelectedBranches() const
+{
+	std::unordered_set<GameObject*> selected;
+	for (int idx : selectedObjectIndices) if (idx >= 0 && idx < (int)objects.size()) selected.insert(objects[idx]);
+	std::vector<GameObject*> branches;
+	for (int idx : selectedObjectIndices) {
+		if (idx < 0 || idx >= (int)objects.size()) continue;
+		bool inside = false;
+		for (GameObject* p = objects[idx]->GetParent(); p && !inside; p = p->GetParent()) inside = selected.count(p) > 0;
+		if (!inside) branches.push_back(objects[idx]);
+	}
+	return branches;
+}
+
+void SceneManager::AddClone(GameObject* source, GameObject* parent, std::vector<GameObject*>& created)
+{
+	GameObject* clone = source->Clone(UniqueName(source->GetName()));
+	if (parent) parent->AddChild(clone);
+	// Every object of the branch is one of the scene's (the list draws, saves and deletes them)
+	std::function<void(GameObject*)> add = [&](GameObject* obj) {
+		objects.push_back(obj);
+		created.push_back(obj);
+		for (GameObject* child : obj->GetChildren()) add(child);
+	};
+	const int index = (int)objects.size();
+	add(clone);
+	SetSelectedIndex(index, true);
+}
+
+void SceneManager::DuplicateSelected()
+{
+	const std::vector<GameObject*> branches = SelectedBranches();
+	if (branches.empty()) {
+		if (selectedLightIndices.empty()) return;
+		CopySelected();
+		Paste();
+		return;
+	}
+	ClearSelection();
+	std::vector<GameObject*> created;
+	for (GameObject* obj : branches) AddClone(obj, obj->GetParent(), created);
+	undoManager.PushAction(std::make_unique<CreateObjectAction>(this, created, branches.size() == 1 ? "Duplicate " + branches[0]->GetName() : "Duplicate objects"));
+}
+
+void SceneManager::Reparent(const std::vector<GameObject*>& moved, GameObject* parent)
+{
+	for (GameObject* obj : moved) {
+		bool cycle = obj == parent;
+		for (GameObject* p = parent; p && !cycle; p = p->GetParent()) cycle = p == obj;
+		if (cycle || obj->GetParent() == parent) continue;
+		auto action = std::make_unique<ReparentAction>(obj, obj->GetParent(), parent);
+		obj->SetParent(parent);
+		undoManager.PushAction(std::move(action));
+	}
+}
+
 void SceneManager::CopySelected()
 {
 	ClearClipboard();
 
-	// Copy Objects
-	for (int idx : selectedObjectIndices) {
-		if (idx >= 0 && idx < (int)objects.size()) {
-			GameObject* original = objects[idx];
-			// Clone recursively
-			GameObject* clone = original->Clone(original->GetName() + " (Copy)");
-			clipboardObjects.push_back(clone);
-		}
+	// Whole branches: a selected child of a selected object comes along with it
+	for (GameObject* original : SelectedBranches()) {
+		clipboardObjects.push_back(original->Clone(original->GetName()));
+		clipboardParents.push_back(original->GetParent());
 	}
 
 	// Copy Lights
@@ -2662,7 +2711,7 @@ void SceneManager::CopySelected()
 			LightObject* lo = lights[idx];
 			LightClipboardEntry entry;
 			entry.type = lo->GetLightType();
-			entry.name = lo->GetName() + " (Copy)";
+			entry.name = lo->GetName();
 			entry.color = *lo->GetColorPtr();
 			entry.ambientIntensity = *lo->GetAmbientIntensityPtr();
 			entry.diffuseIntensity = *lo->GetDiffuseIntensityPtr();
@@ -2690,17 +2739,20 @@ void SceneManager::Paste()
 
 	ClearSelection();
 
-	// Paste Objects
-	for (GameObject* proto : clipboardObjects) {
-		// Clone again so we can paste multiple times
-		GameObject* clone = proto->Clone(proto->GetName());
-		objects.push_back(clone);
-		SetSelectedIndex((int)objects.size() - 1, true);
+	std::vector<GameObject*> pasted;
+	for (size_t i = 0; i < clipboardObjects.size(); i++) {
+		// Cloned again, so it can be pasted many times; next to the original where that still has its parent
+		GameObject* parent = clipboardParents[i];
+		if (std::find(objects.begin(), objects.end(), parent) == objects.end()) parent = nullptr;
+		AddClone(clipboardObjects[i], parent, pasted);
 	}
+	if (!pasted.empty()) undoManager.PushAction(std::make_unique<CreateObjectAction>(this, pasted, pasted.size() == 1 ? "Paste " + pasted[0]->GetName() : "Paste objects"));
 
 	// Paste Lights
 	for (const auto& entry : clipboardLights) {
+		const size_t lightsBefore = lights.size();
 		CreateLight(entry.type, entry.position);
+		if (lights.size() == lightsBefore) continue;	// No room for another
 		// The new light is now at lights.back(), and it's already selected by CreateLight
 		LightObject* lo = lights.back();
 		lo->SetName(entry.name);
@@ -2735,6 +2787,7 @@ void SceneManager::ClearClipboard()
 		delete obj; 
 	}
 	clipboardObjects.clear();
+	clipboardParents.clear();
 	clipboardLights.clear();
 }
 
@@ -2798,7 +2851,7 @@ void SceneManager::InitPicking(int width, int height)
 	}
 }
 
-int SceneManager::PickObject(float mouseX, float mouseY, const glm::mat4& projection, const glm::mat4& view, glm::vec3 cameraPos, float viewportWidth, float viewportHeight)
+int SceneManager::PickObject(float mouseX, float mouseY, const glm::mat4& projection, const glm::mat4& view, glm::vec3 cameraPos, float viewportWidth, float viewportHeight, bool additive)
 {
 	if (!pickingInitialized) return -1;
 
@@ -2977,8 +3030,8 @@ int SceneManager::PickObject(float mouseX, float mouseY, const glm::mat4& projec
 				instanceWon = true;
 				// Select in-place on GPU instead of extracting to a costly GameObject.
 				// This keeps all instances in the fast instanced rendering pipeline.
-				ClearSelection(); // Clear regular object/light selection
-				bestGroup->SelectInstances({bestIndex}, false);
+				if (!additive) ClearSelection(); // Clear regular object/light selection
+				bestGroup->SelectInstances({bestIndex}, additive);
 				return 30000 + bestIndex; // Return a special ID indicating instance selection
 			}
 		}
@@ -2987,12 +3040,12 @@ int SceneManager::PickObject(float mouseX, float mouseY, const glm::mat4& projec
 	// Final Selection Logic
 	if (!instanceWon) {
 		if (pickedID > 0 && pickedID <= (int)objects.size()) {
-			SetSelectedIndex(pickedID - 1);
+			SetSelectedIndex(pickedID - 1, additive);
 		}
 		else if (pickedID >= 10000 && pickedID < 10000 + (int)lights.size()) {
-			SetSelectedLightIndex(pickedID - 10000);
+			SetSelectedLightIndex(pickedID - 10000, additive);
 		}
-		else if (pickedID < 20000) {
+		else if (pickedID < 20000 && !additive) {
 			// If we hit background (0) or something else below gizmos, clear selection
 			ClearSelection();
 		}
@@ -3466,7 +3519,7 @@ void SceneManager::AbortGizmoDrag()
 // Mouse/Gizmo Interaction
 // =====================================================================
 
-void SceneManager::HandleMousePress(int button, int action, float mouseX, float mouseY, const glm::mat4& projection, const glm::mat4& view, glm::vec3 cameraPos, float viewportWidth, float viewportHeight)
+void SceneManager::HandleMousePress(int button, int action, float mouseX, float mouseY, const glm::mat4& projection, const glm::mat4& view, glm::vec3 cameraPos, float viewportWidth, float viewportHeight, bool additive)
 {
 	if (button != GLFW_MOUSE_BUTTON_LEFT) return;
 	if (action == GLFW_PRESS) {
@@ -3483,7 +3536,7 @@ void SceneManager::HandleMousePress(int button, int action, float mouseX, float 
 
 		// Hard re-sync picking FBO if window size changed (e.g. maximization or High DPI switch)
 		if (viewportWidth > 0 && viewportHeight > 0) InitPicking((int)viewportWidth, (int)viewportHeight);
-		PickObject(mouseX, mouseY, projection, view, cameraPos, viewportWidth, viewportHeight);
+		PickObject(mouseX, mouseY, projection, view, cameraPos, viewportWidth, viewportHeight, additive);
 	}
 	else if (action == GLFW_RELEASE) {
 		if (activeDragAxis != 0) EndGizmoDrag();

@@ -39,9 +39,13 @@ public:
 
 	// The framebuffer whose attachments 2-4 take the deferred reflections this frame (0: none)
 	static GLuint GetTarget() { return target; }
+	// Before the first of them: without any, the pass has nothing to clear or to trace
+	static void Use();
 
 private:
 	static GLuint target;
+	static GLuint cleared; // The target Use() clears once per frame
+	static bool used;
 	Shader ssrShader;
 	GLuint textures[3] = { 0, 0, 0 }; // Normal + depth tag, weight + roughness, probe reflection
 	GLuint attachedFBO = 0;

@@ -112,6 +112,7 @@ private:
     std::vector<GameObject*> m_PendingSpawns;
     std::vector<GameObject*> m_PendingDestroys;
     std::vector<GameObject*> m_PlaySpawned;
+    std::vector<std::pair<GameObject*, int>> m_PlayRemoved; // The scene's own that scripts destroyed, and their places
     double m_ScriptTime = 0.0;
     long long m_FrameCount = 0;
     // Input.WasKeyPressed: keys asked about, their state this frame and the one before
