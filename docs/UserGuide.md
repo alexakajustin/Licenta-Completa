@@ -1,5 +1,7 @@
 # User guide
 
+New here? The [tutorial](../README.md#tutorial-a-small-forest-to-walk-in) builds a small forest step by step, with pictures.
+
 [The window](#the-window) · [Moving around](#moving-around) · [Objects](#objects) · [Models and textures](#models-and-textures) · [Building worlds with nodes](#building-worlds-with-nodes) · [Playing](#playing) · [Graphics and speed](#graphics-and-speed) · [Saving](#saving) · [Shortcuts](#shortcuts)
 
 ## The window
@@ -103,7 +105,7 @@ Attach `Assets/scripts/infinite_terrain.lua` to the terrain and press Play. The 
 
 ## Playing
 
-Press **F5** or **Play**. If the scene has a Player, open the **Game** tab to become them.
+Press **F5** or **Play**. If the scene has a Player, open the **Game** tab to become them. The ground needs a **MeshCollider** (**Add Component** in the Inspector), or the player falls through it.
 
 | | |
 |---|---|

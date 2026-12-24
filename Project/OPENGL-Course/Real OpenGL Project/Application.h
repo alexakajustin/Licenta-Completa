@@ -78,6 +78,8 @@ public:
 	std::function<void(int frame, Application& app)> onFrame;
 	EditorUI& GetEditor() { return editorUI; }
 	SceneManager& GetScene() { return sceneManager; }
+	NodeEditorUI& GetNodeEditor() { return nodeEditorUI; }
+	Camera& GetCamera() { return camera; }
 	GLFWwindow* GetWindow() { return mainWindow.getWindow(); }
 
 private:

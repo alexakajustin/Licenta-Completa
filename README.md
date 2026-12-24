@@ -9,7 +9,7 @@ A procedural world engine and its editor, written from scratch in C++17 and Open
 
 ![Autumn landscape](docs/images/autumn.jpg)
 
-**[User guide](docs/UserGuide.md)** · **[Scripting in Lua](docs/Scripting.md)** · **[Quick start](#quick-start)** · **[Problems](#problems)**
+**[Quick start](#quick-start)** · **[Tutorial](#tutorial-a-small-forest-to-walk-in)** · **[User guide](docs/UserGuide.md)** · **[Scripting in Lua](docs/Scripting.md)** · **[Problems](#problems)**
 
 ## What it does
 
@@ -50,17 +50,137 @@ A procedural world engine and its editor, written from scratch in C++17 and Open
 
 Debug works too but is many times slower: use it to find bugs, not to judge speed. The Win32 configurations are not supported.
 
-## The first five minutes
+## Tutorial: a small forest to walk in
 
-1. The Welcome window lists the sample scenes. Open **City**, then press **Execute Pipeline** in the Node Editor: the geometry that graphs generate is not kept in Git, so it has to be made once. Save, and it is there next time.
-2. Hold the **right mouse button** over the scene and fly with **W A S D**, **Q** and **E**. The mouse wheel changes the speed.
-3. Click an object, press **F** to look at it, and **W**, **E** or **R** to move, rotate or scale it.
-4. Make your own land: **File > New Scene**, then **Templates > Alpine Valleys, Rivers and Lakes**, then **Execute Pipeline** in the Node Editor.
-5. Add **GameObject > Player**, press **F5**, and walk.
+About fifteen minutes, from an empty scene. Everything it uses is in the repository.
 
-**F1** shows every shortcut. The [user guide](docs/UserGuide.md) goes on from here.
+[1. The window](#1-the-window) · [2. Moving around](#2-moving-around) · [3. Moving objects](#3-moving-objects) · [4. Land from nodes](#4-land-from-nodes) · [5. Grass and rock](#5-grass-and-rock) · [6. Trees](#6-trees) · [7. Walk in it](#7-walk-in-it)
+
+### 1. The window
+
+Start the engine and press **Empty scene** in the Welcome window. (**File > New Scene** does the same later.) You get a flat plane, a cube and a sun.
+
+![The parts of the window](docs/images/tutorial-window.jpg)
+
+| | |
+|---|---|
+| **1** Hierarchy | Everything in the scene |
+| **2** Viewport | The scene itself |
+| **3** Inspector | The settings of what is selected |
+| **4** Project | Your files: models, textures, scripts, scenes |
+| **5** Node Editor | Its tab is next to Project. Graphs that build worlds |
+| **6** Play | Runs the game, as does F5 |
+
+### 2. Moving around
+
+Keep the mouse over the viewport.
+
+| Do this | To |
+|---|---|
+| Hold the **right mouse button** and move the mouse | Look around |
+| Hold it and press **W A S D** | Fly |
+| Hold it and press **Q** or **E** | Go down or up |
+| Hold it and turn the **wheel** | Fly slower or faster. **Shift** is a quick boost |
+| Hold the **middle button** | Slide sideways |
+| Hold **Alt** and the **left button** | Circle around the target |
+| Turn the **wheel** alone | Get closer or further |
+| Select something and press **F** | Look at it |
+
+Lost? Click **Cube** in the Hierarchy and press **F**.
+
+### 3. Moving objects
+
+Click the cube. Three arrows appear: drag one to move the cube along it, or a small square to move it along two at once.
+
+- **W** move, **E** rotate, **R** scale. They mean this only while the right button is *not* held.
+- Hold **Ctrl** while dragging to move in steps.
+- Exact numbers go into **Transform** in the Inspector.
+- **Ctrl+D** duplicates, **Delete** deletes, **Ctrl+Z** undoes anything.
+
+When you have played enough, select the cube and press **H** to hide it.
+
+### 4. Land from nodes
+
+A graph is a recipe. Each node does one thing and hands its result to the next, left to right. This one reads the plane, bends it into hills and writes it back.
+
+Open the **Node Editor** tab. Drag the edge above it upwards for more room.
+
+1. Drag **Plane** from the Hierarchy into the empty graph. It becomes a **Scene Object** node.
+2. Press on its **Mesh** pin **(1)**, drag to the right and let go over empty space. A menu **(2)** lists the nodes that fit. Type `perlin` and press **Enter**: the new node is already connected.
+
+   ![Dragging out of a pin opens the list of nodes](docs/images/tutorial-link.jpg)
+
+3. In the same way, drag from the **Mesh** pin on the right of Perlin Noise, type `mesh output` and press **Enter**.
+4. Set the numbers of **Perlin Noise (1)**. Drag a number sideways, or double-click it to type:
+
+   | Amplitude | Frequency | Octaves | Persistence | Seed |
+   |---|---|---|---|---|
+   | 14 | 2.5 | 6 | 0.4 | 7 |
+
+5. **Mesh Output (2)** can stay as it is. Press **Execute Pipeline (3)**.
+
+![The finished graph and the land it makes](docs/images/tutorial-terrain.jpg)
+
+Change a number and execute again: the land is made anew. Amplitude is the height of the hills, frequency how many there are, and another seed gives another land. Nothing happens until you execute. The yellow *changed since the last run* reminds you.
+
+In the graph, the wheel zooms, dragging with the middle or right button slides the view, **F** shows everything when nothing is selected, and **Delete** removes the selected nodes. Pins of the same colour fit together.
+
+### 5. Grass and rock
+
+<img align="right" width="290" src="docs/images/tutorial-layers.jpg" alt="Two texture layers in the Inspector">
+
+1. Select **Plane**. In the Inspector press **+ Add Layer**.
+2. In the **Project** panel open `Textures/roads` and drag `grass_park.jpg` onto the **Diffuse** square of Layer 0. Set **Tiling** to 20.
+3. Press **+ Add Layer** again. Drag `Textures/terrain/rock/albedo.jpg` onto the **Diffuse** of Layer 1 and set **Tiling** to 10.
+4. Set **Blend** of Layer 1 to **Slope**, with **Slope Min** 0.05 and **Slope Max** 0.15. Rock now shows only where the ground is steep.
+5. For daylight, select **Sun** in the Hierarchy and set its **Rotation** to P 40, Y -110. P is how high it stands: near 0 is sunset, below 0 is night.
+
+<br clear="right">
+
+### 6. Trees
+
+First one tree to copy:
+
+1. Drag `Models/Tree.obj` from the Project panel into the viewport. In the Inspector set its **Scale** to 2, 2, 2.
+2. In the Hierarchy open **Tree (Root)** with the small arrow. It has two parts. Drag `Textures/Tree/bark_0021.jpg` onto the **Diffuse** of **Tree_Batch_0**, and `Textures/Tree/DB2X2_L01.png` onto that of **Tree_Batch_1**.
+
+   ![The tree and its two parts](docs/images/tutorial-tree.jpg)
+
+3. Select **Tree (Root)** and press **H**. The original only serves as the model for the others.
+
+Then the graph:
+
+4. Drag from the **Mesh** output of Perlin Noise again, to an empty place, and add `scatter`. One output can feed many nodes. Set **Count** to 150 **(1)**.
+5. Drag from the **Points** of Scatter and add `spawn instances` **(2)**.
+6. Drag **Tree (Root)** from the Hierarchy into the graph **(3)** and connect its **Object** pin to **Objects** of Spawn Instances.
+7. **Execute Pipeline**. If the graph is untidy, **Arrange** puts it in order.
+
+![The graph with trees](docs/images/tutorial-forest-graph.jpg)
+
+![The forest](docs/images/tutorial-forest.jpg)
+
+### 7. Walk in it
+
+1. Select **Plane** and choose **Add Component > MeshCollider**. Without it the player falls through the ground.
+2. Look at a free spot of grass and choose **GameObject > Player**.
+3. Press **F5**, then open the **Game** tab.
+
+**W A S D** and the mouse walk and look, **Space** jumps, **Shift** runs, **Ctrl** crouches. **Esc** gives the mouse back, **F5** stops. **F11** hides the panels.
+
+![Walking through the forest](docs/images/tutorial-play.jpg)
+
+Save with **Ctrl+S**.
+
+### What next
+
+- Put **Landscape Erosion** between Perlin Noise and what follows it, for valleys instead of plain hills.
+- Put **Filter Points** between Scatter and Spawn Instances, to keep trees off steep ground.
+- **Templates > Alpine Valleys, Rivers and Lakes** in a new scene is a finished graph for a large landscape.
+- The [user guide](docs/UserGuide.md) lists every node group, and [Scripting in Lua](docs/Scripting.md) makes objects do things. **F1** shows every shortcut.
 
 ## Sample scenes
+
+The Welcome window opens them. The geometry that graphs generate is not kept in Git: after a clone press **Execute Pipeline** in the Node Editor once and save.
 
 | Scene | Shows | In the repository |
 |---|---|---|

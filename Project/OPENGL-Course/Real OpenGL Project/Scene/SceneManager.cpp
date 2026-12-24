@@ -2264,9 +2264,10 @@ void SceneManager::CreateGameObject(const std::string& type, glm::vec3 spawnPos)
 	}
 	else {
 		obj = new GameObject(name);
+		if (type == "Player") obj->AddComponent<Player>();
 	}
 
-	obj->SetPrimitiveType(type == "Empty Object" ? "Empty" : type);
+	obj->SetPrimitiveType(type == "Empty Object" || type == "Player" ? "Empty" : type);
 	obj->GetTransform().SetPosition(spawnPos);
 
 	objects.push_back(obj);
