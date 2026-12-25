@@ -1245,7 +1245,8 @@ void EditorUI::HierarchyRow(SceneManager& scene, int index, Camera* camera, cons
 	// The eye at the right: always on what is hidden, otherwise under the mouse
 	const ImVec2 rowMin = ImGui::GetItemRectMin();
 	const float right = ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x - ImGui::GetFrameHeight();
-	if (!typing && (!visible || (ImGui::IsWindowHovered() && ImGui::GetMousePos().y >= rowMin.y && ImGui::GetMousePos().y < rowMin.y + ImGui::GetFrameHeight()))) {
+	// (Also while a button is held: the eye that is pressed must stay to be released)
+	if (!typing && (!visible || (ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && !ImGui::GetDragDropPayload() && ImGui::GetMousePos().y >= rowMin.y && ImGui::GetMousePos().y < rowMin.y + ImGui::GetFrameHeight()))) {
 		ImGui::SameLine();
 		ImGui::SetCursorScreenPos(ImVec2(right, rowMin.y));
 		ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));

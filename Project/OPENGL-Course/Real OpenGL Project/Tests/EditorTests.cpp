@@ -32,6 +32,7 @@
 #include "Nodes/NodeGraph.h"
 #include "imgui.h"
 #include "imgui_internal.h"
+#include "External Libs/ImGUI/imgui_impl_glfw.h"
 
 namespace fs = std::filesystem;
 
@@ -429,6 +430,7 @@ TEST_CASE("The editor starts, draws its panels, plays, stops and closes")
 	EditorLog::Capture("ramy.log");
 	auto app = std::make_unique<Application>();
 	REQUIRE(app->Init());
+	ImGui_ImplGlfw_CursorEnterCallback(app->GetWindow(), GLFW_TRUE);	// Or it reads where the real mouse is
 	auto shot = [&](const char* name) { SavePicture(*app, shots + "/" + name + ".ppm"); };
 	auto key = [](ImGuiKey k, bool ctrl = false) {
 		ImGuiIO& io = ImGui::GetIO();
@@ -488,6 +490,7 @@ TEST_CASE("The tutorial works as written")
 	EditorLog::Capture("ramy.log");
 	auto app = std::make_unique<Application>();
 	REQUIRE(app->Init());
+	ImGui_ImplGlfw_CursorEnterCallback(app->GetWindow(), GLFW_TRUE);	// Or it reads where the real mouse is
 	SceneManager& scene = app->GetScene();
 	auto shot = [&](const char* name) { SavePicture(*app, shots + "/" + name + ".ppm"); };
 
@@ -574,6 +577,16 @@ TEST_CASE("The tutorial works as written")
 	then([&] { REQUIRE(scene.FindObject("Cube")); scene.SetSelectedIndex(IndexOf(scene, scene.FindObject("Cube"))); ImGui::SetWindowFocus("Hierarchy"); });
 	rest(40);
 	then([&] { shot("1_window"); });
+	// Every way to hide it and show it again: the eye in its row, the box in the Inspector, H
+	auto visible = [&](bool expected, const char* how) {
+		then([=, &scene] { INFO(std::string(how)); CHECK(scene.FindObject("Cube")->GetVisible() == expected); });
+	};
+	const std::function<ImVec2()> eye = [=] { return ImVec2(partOf("Hierarchy", 0.925f, 0.0f)().x, row(1)().y); };
+	const std::function<ImVec2()> box = inPanel("Inspector", 1.35f, 2.9f);
+	click(eye); visible(false, "eye"); click(eye); visible(true, "eye again");
+	click(box); visible(false, "Inspector"); click(box); visible(true, "Inspector again");
+	key(ImGuiKey_H); visible(false, "H, Inspector in front"); key(ImGuiKey_H); visible(true, "H again");
+	click(row(1)); key(ImGuiKey_H); visible(false, "H, Hierarchy in front"); key(ImGuiKey_H); visible(true, "H again");
 
 	// 2. Plane -> Perlin Noise -> Mesh Output
 	then([&] {
